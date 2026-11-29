@@ -1,3 +1,3 @@
 # USB-Camera
 
-<a href="https://flyingzebra.github.io/USB-Camera/camera_inspection.html">ACTION!</a>
+<a href="https://beyondmicrocontrol.github.io/USB-Camera/">ACTION!</a>
