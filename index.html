@@ -44,8 +44,9 @@
   #stage.pan {cursor:grab}
   #stage.adjust {cursor:move}
   #stage.dragging {cursor:grabbing}
-  video,#preview {width:100%;height:100%;object-fit:contain;display:block}
-  #preview {position:absolute;inset:0}
+  video,#preview,#corrected {width:100%;height:100%;object-fit:contain;display:block}
+  #preview,#corrected {position:absolute;inset:0}
+  #corrected {background:#0a0c0e}
   #offline {position:absolute;inset:0;display:grid;place-content:center;justify-items:center;text-align:center;padding:20px;gap:15px}
   #offline svg {height:52px;width:52px;color:var(--mute);stroke-width:1.1}
   #offline h2 {font-size:21px}
@@ -73,6 +74,30 @@
   #voiceStatus[hidden] {display:none}
   #seam {width:auto;min-width:0;flex:1;padding:6px}
   #zoom {min-width:44px;text-align:center}
+  .tones {display:grid;grid-template-columns:1fr 1fr auto auto;align-items:center;gap:16px;
+    padding:10px 18px;border-top:1px solid var(--line)}
+  .tone {display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 8px;min-width:0}
+  .tone input {grid-column:1/-1;width:100%;margin:0;cursor:pointer;min-width:0}
+  .tone output {color:var(--mint)}
+  #lens {color:var(--mint)}
+  dialog {width:min(920px,94vw);padding:0;color:inherit;background:var(--panel);
+    border:1px solid var(--line);border-radius:14px;max-height:94dvh}
+  dialog::backdrop {background:#030408cf}
+  .calibration {position:relative;background:#090b0d}
+  #sample {display:block;width:100%;height:min(49dvh,500px);object-fit:contain}
+  #grid {position:absolute;inset:0;pointer-events:none;
+    background-image:linear-gradient(#89ffe988 1px,transparent 1px),linear-gradient(90deg,#89ffe988 1px,transparent 1px);
+    background-size:5% 10%;background-position:center}
+  #lensDialog .foot {gap:8px}
+  #lensDialog .row {justify-content:space-between;flex-wrap:wrap}
+  #lensDialog .tone output {font-size:14px}
+  @media(min-width:821px) {#workspace {height:auto;min-height:clamp(530px,calc(100dvh - 118px),1000px)} video {position:absolute;inset:0}}
+  @media(max-width:540px) {
+    .tones {padding:10px;gap:10px;grid-template-columns:1fr 1fr}
+    .tone {column-gap:3px}
+    .tone label,.tone output {font-size:11px}
+    #resetTone {padding:5px}
+  }
   #drop {position:absolute;inset:8px;border:2px dashed var(--mint);background:#0b1719ed;display:grid;place-items:center;font-size:18px;border-radius:9px;pointer-events:none}
   [hidden] {display:none!important}
   @media(max-width:1050px) {
@@ -134,11 +159,24 @@
         <p id="cameraInfo">Allow camera access to capture a frame, or import photos to start stitching.</p>
         <button id="start" hidden>Start camera</button>
       </div>
+      <canvas id="corrected" hidden></canvas>
       <canvas id="preview" hidden></canvas>
       <div id="drop" hidden>Drop images to add frames</div>
     </div>
-    <div id="message" role="status" hidden></div>
     <div id="voiceStatus" role="status" hidden></div>
+    <div id="message" role="status" hidden></div>
+    <div class="tones" role="group" aria-label="Image adjustments for camera and stitched output">
+      <div class="tone">
+        <label for="brightness">Brightness</label><output id="brightnessValue" for="brightness">100%</output>
+        <input id="brightness" type="range" min="0" max="200" value="100">
+      </div>
+      <div class="tone">
+        <label for="contrast">Contrast</label><output id="contrastValue" for="contrast">100%</output>
+        <input id="contrast" type="range" min="0" max="200" value="100">
+      </div>
+      <button id="resetTone" class="small" title="Reset brightness and contrast to 100%">Reset</button>
+      <button id="lens" class="small" aria-haspopup="dialog">Lens · 0%</button>
+    </div>
     <div id="captureTools" class="tools">
       <div class="row">
         <select id="camera" aria-label="Video input" hidden></select>
@@ -183,6 +221,27 @@
     </div>
   </aside>
 </main>
+<dialog id="lensDialog" aria-labelledby="lensTitle">
+  <div class="head"><h2 id="lensTitle">Lens correction</h2>
+    <label><input id="showGrid" type="checkbox" checked>Show grid</label>
+  </div>
+  <div class="calibration">
+    <canvas id="sample"></canvas><div id="grid"></div>
+  </div>
+  <div class="foot">
+    <div class="tone">
+      <label for="curvature">Radial correction</label>
+      <output id="curvatureValue" for="curvature">0%</output>
+      <input id="curvature" type="range" min="-25" max="25" step="0.1" value="0">
+    </div>
+    <div class="row"><span class="mono">Pincushion (−)</span><span class="mono">Barrel (+)</span></div>
+    <p>Line up a straight edge near the border with the grid. If it bows outwards, move right. If it bows inwards, move left.</p>
+    <p>Applies to all frames and future captures. Edges are cropped slightly to avoid empty corners. Automatic matches will be recalculated.</p>
+    <div class="row"><button id="zeroLens" class="small">Reset lens</button>
+      <div class="row"><button id="cancelLens">Cancel</button><button id="applyLens" class="primary">Apply</button></div>
+    </div>
+  </div>
+</dialog>
 <script src="res/VoiceCommands.js"></script>
 <script src="res/CameraVoiceControl.js"></script>
 <script>oCameraVoiceControl.init();</script>
@@ -421,14 +480,73 @@ const video=$('cam'), stage=$('stage'), preview=$('preview');
 const frames=[];
 let selected, composite, stitching=false, adjusting=false, busy=false;
 let zoom=1, panX=0, panY=0, fitted=true, drag=null, timer, cameraRequest=0;
+const corrected=$('corrected'), lensDialog=$('lensDialog'), curvature=$('curvature');
+let lensStrength=0, liveTimer=0, calibrationSource=null;
 
 function message(text='',warning=false) {
   $('message').textContent=text;
   $('message').hidden=!text;
   $('message').classList.toggle('warn',warning);
 }
-function download(canvas,name) {
-  if(!canvas) return;
+// Preview and export share the same settings. Leave the frames and the composite
+// untouched so changing a slider never affects alignment or applies a filter twice.
+const brightness=$('brightness'), contrast=$('contrast');
+function toneFilter() {
+  if(+brightness.value===100 && +contrast.value===100) return 'none';
+  return 'brightness('+brightness.value+'%) contrast('+contrast.value+'%)';
+}
+function updateTone() {
+  for(const slider of [brightness,contrast]) {
+    const text=slider.value+'%';
+    $(slider.id+'Value').textContent=text;
+    slider.setAttribute('aria-valuetext',text);
+  }
+  const filter=toneFilter();
+  video.style.filter=preview.style.filter=corrected.style.filter=$('sample').style.filter=filter;
+  $('resetTone').disabled=filter==='none';
+}
+brightness.oninput=contrast.oninput=updateTone;
+$('resetTone').onclick=()=>{
+  brightness.value=contrast.value='100';
+  updateTone();
+};
+updateTone();
+
+function adjustedImage(source) {
+  const filter=toneFilter();
+  if(filter==='none') return source;
+  const {width,height}=source;
+  const result=surface(width,height), ctx=result.getContext('2d');
+  if('filter' in ctx) {
+    ctx.filter=filter;
+    if(ctx.filter!=='none') {
+      ctx.drawImage(source,0,0);
+      return result;
+    }
+  }
+  // Canvas filters are unavailable in some browsers. Process small strips
+  // to bound the extra memory needed for a large mosaic and preserve alpha.
+  const gain=+brightness.value/100, slope=+contrast.value/100;
+  const table=Uint8ClampedArray.from({length:256},(_,v)=>
+    (Math.min(255,v*gain)-127.5)*slope+127.5);
+  const original=source.getContext('2d');
+  for(let y=0;y<height;y+=128) {
+    const strip=original.getImageData(0,y,width,Math.min(128,height-y));
+    const data=strip.data;
+    for(let i=0;i<data.length;i+=4) {
+      data[i]=table[data[i]];
+      data[i+1]=table[data[i+1]];
+      data[i+2]=table[data[i+2]];
+    }
+    ctx.putImageData(strip,0,y);
+  }
+  return result;
+}
+function download(source,name) {
+  if(!source) return;
+  let canvas;
+  try {canvas=adjustedImage(source);}
+  catch {return message('Cannot apply adjustments. Reset the sliders or try fewer frames.',true);}
   canvas.toBlob(blob=>{
     if(!blob) return message('PNG export failed. Try a smaller set of frames.',true);
     const link=document.createElement('a');
@@ -439,13 +557,133 @@ function download(canvas,name) {
   },'image/png');
 }
 
+// Inverse radial mapping around the image centre, in units of the half diagonal.
+// A positive coefficient samples inward to correct barrel distortion. For
+// pincushion correction, scale the entire field to keep every sample in bounds.
+function remap(input,output,k) {
+  const {width:w,height:h,data:src}=input, dst=output.data;
+  const cx=(w-1)/2, cy=(h-1)/2, r2=cx*cx+cy*cy || 1;
+  const fit=1/Math.max(1,1-k);
+  for(let y=0;y<h;y++) {
+    const dy=y-cy, yy=dy*dy;
+    for(let x=0;x<w;x++) {
+      const dx=x-cx, factor=(1-k*(dx*dx+yy)/r2)*fit;
+      const sx=Math.max(0,Math.min(w-1,cx+dx*factor));
+      const sy=Math.max(0,Math.min(h-1,cy+dy*factor));
+      const ix=Math.floor(sx), iy=Math.floor(sy), u=sx-ix, v=sy-iy;
+      const a=4*(iy*w+ix), b=ix<w-1?a+4:a, stride=iy<h-1?4*w:0;
+      const out=4*(y*w+x);
+      for(let c=0;c<4;c++) {
+        const top=src[a+c]*(1-u)+src[b+c]*u;
+        const bottom=src[a+stride+c]*(1-u)+src[b+stride+c]*u;
+        dst[out+c]=top*(1-v)+bottom*v;
+      }
+    }
+  }
+}
+function rectify(source,k) {
+  if(!k) return source;
+  const {width:w,height:h}=source;
+  const target=surface(w,h), ctx=target.getContext('2d',{willReadFrequently:true});
+  ctx.drawImage(source,0,0);
+  const pixels=ctx.getImageData(0,0,w,h), result=ctx.createImageData(w,h);
+  remap(pixels,result,k);
+  ctx.putImageData(result,0,0);
+  return target;
+}
+
+// Only the live view is downsampled. Snapshots and stitch inputs use the full sensor frame.
+const liveBuffer=surface(1,1);
+let livePixels;
+function updateLive() {
+  clearTimeout(liveTimer);
+  const active=!stitching && !$('snap').disabled && !!lensStrength && video.videoWidth>0;
+  corrected.hidden=!active;
+  if(!active) return;
+  const scale=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));
+  const w=Math.max(1,Math.round(video.videoWidth*scale)), h=Math.max(1,Math.round(video.videoHeight*scale));
+  const ctx=liveBuffer.getContext('2d',{willReadFrequently:true});
+  if(!livePixels || liveBuffer.width!==w || liveBuffer.height!==h) {
+    corrected.width=liveBuffer.width=w;
+    corrected.height=liveBuffer.height=h;
+    livePixels=ctx.createImageData(w,h);
+  }
+  if(!document.hidden && !lensDialog.open) {
+    ctx.drawImage(video,0,0,w,h);
+    remap(ctx.getImageData(0,0,w,h),livePixels,lensStrength);
+    corrected.getContext('2d').putImageData(livePixels,0,0);
+  }
+  liveTimer=setTimeout(updateLive,50);
+}
+function lensLabel(value) {
+  return (value>0?'+':'')+Number(value.toFixed(1))+'%';
+}
+function previewLens() {
+  const amount=Number(curvature.value);
+  $('curvatureValue').textContent=lensLabel(amount);
+  const ctx=$('sample').getContext('2d');
+  const result=ctx.createImageData(calibrationSource.width,calibrationSource.height);
+  remap(calibrationSource,result,amount/100);
+  ctx.putImageData(result,0,0);
+}
+$('lens').onclick=()=>{
+  const source=!stitching && !$('snap').disabled ? capture() : selected?.original;
+  if(!source) return message('Start the camera or import an image to calibrate the lens.');
+  const sample=$('sample'), scale=Math.min(1,1200/Math.max(source.width,source.height));
+  sample.width=Math.max(1,Math.round(source.width*scale));
+  sample.height=Math.max(1,Math.round(source.height*scale));
+  const ctx=sample.getContext('2d');
+  ctx.drawImage(source,0,0,sample.width,sample.height);
+  calibrationSource=ctx.getImageData(0,0,sample.width,sample.height);
+  curvature.value=(lensStrength*100).toFixed(1);
+  previewLens();
+  lensDialog.showModal();
+};
+curvature.oninput=previewLens;
+$('zeroLens').onclick=()=>{curvature.value='0';previewLens();};
+$('showGrid').onchange=event=>{$('grid').hidden=!event.target.checked;};
+$('cancelLens').onclick=()=>lensDialog.close();
+lensDialog.onclose=()=>{calibrationSource=null;};
+$('applyLens').onclick=async()=>{
+  const next=Number(curvature.value)/100;
+  lensDialog.close();
+  if(next===lensStrength || busy) return;
+  busy=true;
+  clearTimeout(timer);
+  listFrames();
+  const replacements=[];
+  try {
+    // Prepare everything first, so an allocation failure leaves the old session usable.
+    for(const [i,f] of frames.entries()) {
+      message('Correcting frame '+(i+1)+' of '+frames.length+'…');
+      await pause();
+      replacements.push(prepareFrame(f.original,f.name,next));
+    }
+    for(const [i,f] of frames.entries()) {
+      Object.assign(f,replacements[i]);
+      if(!f.manual) position(i);
+    }
+    lensStrength=next;
+    $('lens').textContent='Lens · '+lensLabel(next*100);
+  } catch(e) {
+    busy=false;
+    listFrames();
+    return message('Lens correction failed. Try fewer or smaller frames.',true);
+  }
+  busy=false;
+  showStitch(stitching);
+};
+
 // A plain snapshot never enters the stitch queue.
 function capture() {
   const canvas=surface(video.videoWidth,video.videoHeight);
   canvas.getContext('2d').drawImage(video,0,0);
   return canvas;
 }
-$('snap').onclick=()=>download(capture(),'snapshot.png');
+$('snap').onclick=()=>{
+  try {download(rectify(capture(),lensStrength),'snapshot.png');}
+  catch {message('Could not correct this snapshot. Try resetting the lens.',true);}
+};
 function cameraState(ready,title,info) {
   $('status').textContent=ready?'Camera live':'Camera off';
   $('dot').classList.toggle('live',ready);
@@ -457,6 +695,7 @@ function cameraState(ready,title,info) {
   $('start').hidden=ready;
   $('cameraTitle').textContent=title || '';
   $('cameraInfo').textContent=info || '';
+  updateLive();
   if(!stitching) dimensions();
 }
 function stopCamera() {
@@ -538,7 +777,7 @@ function listFrames() {
   }
   $('open').disabled=$('stitchTab').disabled=$('clear').disabled=!frames.length || busy;
   $('align').disabled=$('adjust').disabled=frames.length<2 || busy;
-  $('import').disabled=$('seam').disabled=$('balance').disabled=$('captureTab').disabled=busy;
+  $('lens').disabled=$('import').disabled=$('seam').disabled=$('balance').disabled=$('captureTab').disabled=busy;
   $('add').disabled=busy || $('snap').disabled;
   $('save').disabled=busy || !composite;
 }
@@ -564,20 +803,24 @@ function position(i) {
     f.x=box.x+box.width; f.y=box.y; f.unmatched=true;
   }
 }
-function addImage(image,name) {
-  const {width,height}=image;
+function prepareFrame(original,name,k) {
+  const {width,height}=original;
   if(!width || !height || width*height>20000000 || Math.max(width,height)>16384)
     throw Error('Unsupported frame dimensions');
+  const image=rectify(original,k);
   const thumb=surface(144,Math.max(1,Math.min(180,Math.round(height*144/width))));
   thumb.getContext('2d').drawImage(image,0,0,thumb.width,thumb.height);
-  const frame={image,width,height,thumb,name,points:features(image)};
+  return {original,image,width,height,thumb,name,points:features(image)};
+}
+function addImage(image,name) {
+  const frame=prepareFrame(image,name,lensStrength);
   frames.push(frame);
   position(frames.length-1);
   selected=frame;
 }
 function removeFrame(index) {
   const [removed]=frames.splice(index,1);
-  removed.image.close?.();
+  removed.original.close?.();
   if(selected===removed) selected=frames[Math.min(index,frames.length-1)];
   if(frames.length) {
     frames[0].unmatched=false;
@@ -587,14 +830,14 @@ function removeFrame(index) {
 }
 $('clear').onclick=()=>{
   if(!confirm('Remove all frames from this session?')) return;
-  for(const f of frames) f.image.close?.();
+  for(const f of frames) f.original.close?.();
   frames.length=0;
   selected=null;
   showStitch(false);
 };
 const pause=()=>new Promise(resolve=>setTimeout(resolve,25));
 async function process(items,mode) {
-  if(busy || !items.length) return;
+  if(busy || lensDialog.open || !items.length) return;
   busy=true;
   clearTimeout(timer);
   drag=null;
@@ -652,6 +895,7 @@ function showStitch(on) {
   $('hint').textContent='Drag to pan. Scroll to zoom. Select a frame and use Adjust to move it.';
   listFrames();
   dimensions();
+  updateLive();
   if(on) {fitted=true; rebuild();}
   else if(frames.length) message(frames.length+(frames.length===1?' frame':' frames')+' collected. Add another or open Stitch.');
 }
