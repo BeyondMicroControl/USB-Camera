@@ -69,6 +69,8 @@
   label {display:flex;align-items:center;gap:6px;cursor:pointer}
   input {accent-color:var(--mint)}
   #message {padding:10px 18px;font-size:13px;color:#c6d0dc;border-top:1px solid var(--line);background:#15181c}
+  #voiceStatus {padding:10px 18px;font-size:13px;color:#c6d0dc;border-top:1px solid var(--line);background:#15181c}
+  #voiceStatus[hidden] {display:none}
   #seam {width:auto;min-width:0;flex:1;padding:6px}
   #zoom {min-width:44px;text-align:center}
   #drop {position:absolute;inset:8px;border:2px dashed var(--mint);background:#0b1719ed;display:grid;place-items:center;font-size:18px;border-radius:9px;pointer-events:none}
@@ -119,7 +121,7 @@
     <button id="captureTab" aria-pressed="true"><svg><use href="#cameraIcon"/></svg>Camera</button>
     <button id="stitchTab" aria-pressed="false" disabled><svg><use href="#layers"/></svg>Stitch</button>
   </div>
-  <div class="row mono"><i id="dot" class="dot"></i><span id="status">Connecting</span></div>
+  <div class="row mono"><button id="voiceToggle" class="small plain" aria-pressed="false">🎤 Voice off</button><i id="dot" class="dot"></i><span id="status">Connecting</span></div>
 </header>
 <main>
   <section class="panel" id="workspace">
@@ -136,6 +138,7 @@
       <div id="drop" hidden>Drop images to add frames</div>
     </div>
     <div id="message" role="status" hidden></div>
+    <div id="voiceStatus" role="status" hidden></div>
     <div id="captureTools" class="tools">
       <div class="row">
         <select id="camera" aria-label="Video input" hidden></select>
@@ -180,6 +183,9 @@
     </div>
   </aside>
 </main>
+<script src="res/VoiceCommands.js"></script>
+<script src="res/CameraVoiceControl.js"></script>
+<script>oCameraVoiceControl.init();</script>
 <script type="module">
 'use strict';
 function surface(width,height) {
