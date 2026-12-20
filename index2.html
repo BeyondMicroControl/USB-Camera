@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>USB Camera · Capture &amp; Stitch</title>
+<style>
+  :root {color-scheme:dark;--bg:#101215;--panel:#191c20;--line:#31363d;--mute:#a3adb9;--mint:#70e1c0}
+  * {box-sizing:border-box}
+  body {margin:0;background:var(--bg);color:#f3f5f7;font:14px/1.45 system-ui,sans-serif}
+  main, header {max-width:1700px;margin:auto;padding:0 3vw}
+  header,.row,button,.tools,.tabs,.head {display:flex;align-items:center;gap:10px}
+  header {height:84px;justify-content:space-between}
+  h1,h2,p {margin:0}
+  h1 {font-size:20px;letter-spacing:-.7px;font-weight:650}
+  h2 {font-size:16px;letter-spacing:-.35px}
+  svg {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+  .logo {color:var(--mint);width:32px;height:32px}
+  .tabs {border-radius:11px;background:#090b0d;padding:4px;gap:2px}
+  button,select {font:inherit;border:1px solid #3b4149;border-radius:8px;color:inherit;background:#262a30;cursor:pointer}
+  button {justify-content:center;min-height:39px;padding:8px 14px;font-weight:550;white-space:nowrap;gap:8px}
+  button:hover:enabled {background:#353b43}
+  button:disabled, select:disabled {opacity:.45;cursor:default}
+  button:focus-visible,select:focus-visible,#stage:focus-visible {outline:2px solid var(--mint);outline-offset:2px}
+  .plain,.tabs button {background:none;border-color:transparent;color:var(--mute)}
+  .tabs button {padding:7px 20px;min-height:34px}
+  button[aria-pressed=true] {background:#2a3036;color:#fff;border-color:#404750}
+  .primary {background:var(--mint);color:#0a2520;border-color:transparent}
+  .primary:hover:enabled {background:#97f2d5}
+  .small {padding:6px 9px;min-height:32px;font-size:13px}
+  .mono,output {font:12px ui-monospace,monospace;font-variant-numeric:tabular-nums;color:var(--mute)}
+  .dot {width:8px;height:8px;background:#68707a;border-radius:100%}
+  .live {background:var(--mint);box-shadow:0 0 0 4px #70e1c015}
+  main {display:grid;grid-template-columns:minmax(0,1fr) 304px;gap:18px;padding-bottom:24px}
+  .panel {background:var(--panel);border:1px solid var(--line);border-radius:15px;overflow:hidden}
+  #workspace,aside {height:clamp(530px,calc(100dvh - 118px),1000px);display:flex;flex-direction:column}
+  .head,.tools {padding:14px 18px;justify-content:space-between;flex-wrap:wrap}
+  .head {min-height:62px;border-bottom:1px solid var(--line)}
+  .tools {border-top:1px solid var(--line);min-height:78px}
+  .tools>.row {flex-wrap:wrap}
+  #stage {flex:1;min-height:220px;position:relative;overflow:hidden;background-color:#0a0c0e;
+    background-image:radial-gradient(#ffffff16 .8px,transparent 1px);background-size:18px 18px;touch-action:none;user-select:none}
+  #stage:focus-visible {outline-offset:-3px}
+  #stage.pan {cursor:grab}
+  #stage.adjust {cursor:move}
+  #stage.dragging {cursor:grabbing}
+  video,#preview {width:100%;height:100%;object-fit:contain;display:block}
+  #preview {position:absolute;inset:0}
+  #offline {position:absolute;inset:0;display:grid;place-content:center;justify-items:center;text-align:center;padding:20px;gap:15px}
+  #offline svg {height:52px;width:52px;color:var(--mute);stroke-width:1.1}
+  #offline h2 {font-size:21px}
+  #offline p {max-width:370px;color:var(--mute)}
+  select {width:min(190px,32vw);padding:9px;font-size:13px}
+  aside .head {padding:16px}
+  #count {background:#30353d;border-radius:6px;padding:3px 7px;color:#dfe3e9}
+  #list {padding:8px;overflow-y:auto;flex:1}
+  #empty {height:100%;min-height:135px;display:grid;justify-items:center;align-content:center;gap:10px;text-align:center;color:var(--mute);padding:18px}
+  #empty svg {width:36px;height:36px;stroke-width:1.25}
+  #empty strong {font-weight:550;color:#e3e7ed}
+  .item {display:flex;align-items:center;border:1px solid transparent;border-radius:9px;padding:4px;margin:3px 0}
+  .item.active {background:#70e1c00e;border-color:#70e1c08c}
+  .frame {flex:1;justify-content:start;padding:4px;text-align:left;overflow:hidden;min-width:0;color:#e9ecf0}
+  .frame span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .frame small {display:block;margin-top:3px;color:var(--mute);font-weight:400}
+  .frame canvas {width:68px;height:48px;object-fit:contain;background:#0b0c0e;border-radius:5px}
+  .warn {color:#ffd291!important}
+  .foot {display:grid;gap:12px;padding:16px;border-top:1px solid var(--line)}
+  .foot p, label {color:var(--mute);font-size:13px}
+  label {display:flex;align-items:center;gap:6px;cursor:pointer}
+  input {accent-color:var(--mint)}
+  #message {padding:10px 18px;font-size:13px;color:#c6d0dc;border-top:1px solid var(--line);background:#15181c}
+  #seam {width:auto;min-width:0;flex:1;padding:6px}
+  #zoom {min-width:44px;text-align:center}
+  #drop {position:absolute;inset:8px;border:2px dashed var(--mint);background:#0b1719ed;display:grid;place-items:center;font-size:18px;border-radius:9px;pointer-events:none}
+  [hidden] {display:none!important}
+  @media(max-width:1050px) {
+    main {grid-template-columns:minmax(0,1fr) 267px;gap:10px}
+    .tools,.head {padding:12px}
+    .tools button {font-size:13px;padding:8px}
+  }
+  @media(max-width:820px) {
+    header {height:70px} header>.mono {display:none}
+    main {display:flex;flex-direction:column}
+    #workspace {height:auto}
+    #stage {flex:auto;height:clamp(265px,49dvh,600px)}
+    aside {height:auto}
+    #list {max-height:260px;flex:auto}
+    #empty {min-height:0;padding:12px}
+    #empty svg {display:none}
+    .tools {min-height:0}
+    .tools .row {gap:6px}
+    .tabs button {padding:6px 10px}
+    h1 {font-size:16px}
+    #offline {gap:8px}
+    select {width:130px}
+  }
+  @media(max-width:440px) {
+    .tabs svg,.logo {display:none}
+    .head {min-height:48px}
+    .tools>.row {justify-content:center;flex:1}
+    .tools {justify-content:center}
+    #captureTools>.row {flex-basis:100%}
+    #camera {width:100%}
+  }
+</style>
+</head>
+<body>
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="cameraIcon" viewBox="0 0 24 24"><path d="M3 6h4l2-3h6l2 3h4q1 0 1 2v10q0 2-2 2H4q-2 0-2-2V8q0-2 1-2Z"/><circle cx="12" cy="13" r="4"/></symbol>
+  <symbol id="layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M2 18V5q0-1 1-1h6l2 3h9q1 0 1 1v2M2 19l3-9h18l-3 10H2z"/></symbol>
+  <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+  <symbol id="move" viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M5 9l-3 3 3 3M9 19l3 3 3-3M19 9l3 3-3 3"/></symbol>
+</svg>
+<header>
+  <div class="row"><svg class="logo"><use href="#cameraIcon"/></svg><h1>USB Camera</h1></div>
+  <div class="tabs">
+    <button id="captureTab" aria-pressed="true"><svg><use href="#cameraIcon"/></svg>Camera</button>
+    <button id="stitchTab" aria-pressed="false" disabled><svg><use href="#layers"/></svg>Stitch</button>
+  </div>
+  <div class="row mono"><i id="dot" class="dot"></i><span id="status">Connecting</span></div>
+</header>
+<main>
+  <section class="panel" id="workspace">
+    <div class="head"><h2 id="title">Live preview</h2><output id="size"></output></div>
+    <div id="stage" tabindex="0" aria-label="Image workspace">
+      <video id="cam" autoplay muted playsinline></video>
+      <div id="offline">
+        <svg><use href="#cameraIcon"/></svg>
+        <h2 id="cameraTitle">Connecting to camera…</h2>
+        <p id="cameraInfo">Allow camera access to capture a frame, or import photos to start stitching.</p>
+        <button id="start" hidden>Start camera</button>
+      </div>
+      <canvas id="preview" hidden></canvas>
+      <div id="drop" hidden>Drop images to add frames</div>
+    </div>
+    <div id="message" role="status" hidden></div>
+    <div id="captureTools" class="tools">
+      <div class="row">
+        <select id="camera" aria-label="Video input" hidden></select>
+        <button id="stop" class="plain small" hidden>Stop camera</button>
+      </div>
+      <div class="row">
+        <button id="snap" disabled><svg><use href="#download"/></svg>Take Snapshot</button>
+        <button id="add" class="primary" disabled><svg><use href="#plus"/></svg>Add frame</button>
+      </div>
+    </div>
+    <div id="stitchTools" class="tools" hidden>
+      <div class="row">
+        <button id="minus" class="small" aria-label="Zoom out">−</button><output id="zoom"></output>
+        <button id="plusZoom" class="small" aria-label="Zoom in">+</button>
+        <button id="fit" class="small">Fit</button>
+        <button id="adjust" class="small" aria-pressed="false"><svg><use href="#move"/></svg>Adjust</button>
+      </div>
+      <button id="save" class="primary"><svg><use href="#download"/></svg>Save PNG</button>
+    </div>
+  </section>
+  <aside class="panel">
+    <div class="head">
+      <div class="row"><h2>Frames</h2><span class="mono" id="count">0</span></div>
+      <button id="import" class="small"><svg><use href="#folder"/></svg>Import</button>
+      <input type="file" id="files" multiple accept="image/png,image/jpeg,image/webp,image/bmp" hidden>
+    </div>
+    <div id="list"></div>
+    <div class="foot">
+      <div id="cameraHelp">
+        <p>Keep the camera level and overlap consecutive frames by about 35–50%. Move in one direction at a time.</p>
+      </div>
+      <button id="open" disabled><svg><use href="#layers"/></svg>Stitch frames</button>
+      <div id="settings" hidden>
+        <label><input id="balance" type="checkbox" checked> Balance lighting</label>
+        <label style="margin-top:10px">Join <select id="seam" aria-label="Seam preference"><option value="0">Automatic</option><option value="1">Prefer earlier frame</option><option value="-1">Prefer later frame</option></select></label>
+        <p style="margin-top:10px" id="hint">Drag to pan. Scroll to zoom. Select a frame and use Adjust to move it.</p>
+      </div>
+      <div class="row" style="justify-content:space-between">
+        <button id="align" class="small" hidden>Auto-align</button>
+        <button id="clear" class="plain small" disabled>Clear all</button>
+      </div>
+    </div>
+  </aside>
+</main>
+<script type="module">
+'use strict';
+function surface(width,height) {
+  const c=document.createElement('canvas');
+  c.width=width; c.height=height;
+  return c;
+}
+// Fixed-height camera: estimate translation from distinctive, locally normalised patches.
+// Keeping every transform in source pixels avoids repeated resampling of small lettering.
+function features(image) {
+  // Average whole source blocks so browser-specific resizing filters cannot
+  // change which corners are chosen. Use the same sampling grid for every tile.
+  const step = Math.ceil(Math.max(image.width, image.height)/1000);
+  const w = Math.floor(image.width/step), h = Math.floor(image.height/step);
+  const c = surface(image.width, image.height), ctx = c.getContext('2d');
+  ctx.drawImage(image, 0, 0);
+  const rgba = ctx.getImageData(0, 0, c.width, c.height).data;
+  const gray = new Float32Array(w*h), score = new Float32Array(w*h);
+  for (let y=0;y<h*step;y++) for (let x=0;x<w*step;x++) {
+    const k=4*(y*image.width+x);
+    gray[Math.floor(y/step)*w+Math.floor(x/step)]+=(rgba[k]+2*rgba[k+1]+rgba[k+2])/(4*step*step);
+  }
+  c.width=0;
+
+  // Smallest eigenvalue of the gradient matrix suppresses straight edges.
+  for (let y=12; y<h-12; y++) for (let x=12; x<w-12; x++) {
+    let xx=0, xy=0, yy=0;
+    for (let j=-2; j<=2; j++) for (let i=-2; i<=2; i++) {
+      const k = (y+j)*w+x+i, dx=gray[k+1]-gray[k-1], dy=gray[k+w]-gray[k-w];
+      xx+=dx*dx; xy+=dx*dy; yy+=dy*dy;
+    }
+    score[y*w+x] = xx+yy-Math.sqrt((xx-yy)**2+4*xy*xy);
+  }
+  const candidates = [];
+  for (let y=12; y<h-12; y++) for (let x=12; x<w-12; x++) {
+    const k=y*w+x, v=score[k];
+    if (v>1200 && v>=score[k-1] && v>score[k+1] && v>=score[k-w] && v>score[k+w])
+      candidates.push({x,y,v});
+  }
+  candidates.sort((a,b)=>b.v-a.v);
+  const points=[], used=new Uint8Array(w*h);
+  for (const {x,y} of candidates) {
+    if (used[y*w+x]) continue;
+    for(let j=y-6; j<=y+6; j++) used.fill(1, j*w+x-6, j*w+x+7);
+    const patch=new Float32Array(121);
+    let sum=0, n=0, norm=0;
+    for (let j=-10; j<=10; j+=2) for (let i=-10; i<=10; i+=2) {
+      const k=(y+j)*w+x+i;
+      const val=(4*gray[k]+gray[k+1]+gray[k-1]+gray[k+w]+gray[k-w])/8;
+      patch[n++]=val; sum+=val;
+    }
+    for (let i=0; i<n; i++) norm+=(patch[i]-=sum/n)**2;
+    if (norm<1000) continue;
+    norm=Math.sqrt(norm);
+    for(let i=0;i<n;i++) patch[i]/=norm;
+    points.push({x:x*step,y:y*step,patch});
+    if (points.length===550) break;
+  }
+  return points;
+}
+
+function median(values) {
+  values.sort((a,b)=>a-b);
+  const mid=values.length>>1;
+  return values.length%2 ? values[mid] : (values[mid-1]+values[mid])/2;
+}
+
+function match(a,b) {
+  if (a.width!==b.width || a.height!==b.height) return null;
+  const left=a.points, right=b.points;
+  const reverse=right.map(()=>({best:0}));
+  const pairs=[];
+  for(const p of left) {
+    let best=0, second=0, index=-1;
+    for(let j=0; j<right.length; j++) {
+      const q=right[j];
+      let corr=0;
+      for(let k=0;k<121;k++) corr+=p.patch[k]*q.patch[k];
+      if(corr>reverse[j].best) reverse[j]={best:corr,p};
+      if(corr>best) { second=best; best=corr; index=j; }
+      else if(corr>second) second=corr;
+    }
+    if(best<0.76 || 1-best>0.88*(1-second)) continue;
+    const q=right[index];
+    pairs.push({p,index,x:p.x-q.x,y:p.y-q.y});
+  }
+  const votes=pairs.filter(m=>reverse[m.index].p===m.p);
+  const radius=Math.max(4,Math.max(a.width,a.height)*0.009);
+  let group=[];
+  for(const v of votes) {
+    const nearby=votes.filter(m=>(v.x-m.x)**2+(v.y-m.y)**2<=radius**2);
+    if(nearby.length>group.length) group=nearby;
+  }
+  if(group.length<4 || group.length<votes.length*0.12) return null;
+  const spread=axis=>Math.max(...group.map(m=>m.p[axis]))-Math.min(...group.map(m=>m.p[axis]));
+  if(Math.max(spread('x'),spread('y'))<0.12*Math.min(a.width,a.height)) return null;
+  const x=Math.round(median(group.map(m=>m.x))), y=Math.round(median(group.map(m=>m.y)));
+  if((a.width-Math.abs(x))*(a.height-Math.abs(y))<0.06*a.width*a.height) return null;
+  return {x,y,count:group.length};
+}
+
+function bounds(frames) {
+  const x=Math.min(...frames.map(f=>f.x)), y=Math.min(...frames.map(f=>f.y));
+  return {x,y,width:Math.max(...frames.map(f=>f.x+f.width))-x,
+              height:Math.max(...frames.map(f=>f.y+f.height))-y};
+}
+function overlap(a,b) {
+  const x=Math.max(a.x,b.x), y=Math.max(a.y,b.y);
+  const width=Math.min(a.x+a.width,b.x+b.width)-x;
+  const height=Math.min(a.y+a.height,b.y+b.height)-y;
+  return {x,y,width,height,area:Math.max(0,width)*Math.max(0,height)};
+}
+
+// Estimate colour shifts only from midtones in the shared region. Limit corrections
+// and taper the adjustment near black and white to preserve highlight detail.
+function balance(frames) {
+  const gains=[];
+  for(const [i,f] of frames.entries()) {
+    const {base,rect}=neighbour(frames,i);
+    if (!base || rect.area<100) { gains.push([0,0,0]); continue; }
+    const {x,y,width,height}=rect;
+    const c=surface(96,96), ctx=c.getContext('2d',{willReadFrequently:true});
+    function sample(frame) {
+      ctx.clearRect(0,0,96,96);
+      ctx.drawImage(frame.image,x-frame.x,y-frame.y,width,height,0,0,96,96);
+      return ctx.getImageData(0,0,96,96).data;
+    }
+    const a=sample(base), b=sample(f);
+    gains.push([0,1,2].map(channel=>{
+      const diffs=[];
+      for(let k=channel;k<a.length;k+=4) {
+        if(Math.min(a[k],b[k])>16 && Math.max(a[k],b[k])<235)
+          diffs.push(Math.log(a[k]/b[k]));
+      }
+      return gains[frames.indexOf(base)][channel]+(diffs.length>150 ? median(diffs) : 0);
+    }));
+  }
+  const mean=[0,1,2].map(k=>gains.reduce((sum,g)=>sum+g[k],0)/frames.length);
+  return gains.map(g=>g.map((value,k)=>{
+    const gain=Math.exp(Math.max(-0.45,Math.min(0.45,value-mean[k])));
+    return Uint8ClampedArray.from({length:256},(_,v)=>v*gain/(1+(gain-1)*v/255));
+  }));
+}
+
+function neighbour(frames,i) {
+  let base=null, rect={area:0};
+  for(let j=0;j<i;j++) {
+    const candidate=overlap(frames[i],frames[j]);
+    if(candidate.area>rect.area) {base=frames[j]; rect=candidate;}
+  }
+  return {base,rect};
+}
+
+// Find a low-disagreement path across the overlap by dynamic programming.
+// A narrow feather at the seam keeps component outlines sharp despite parallax.
+function seam(a,b,w,h,vertical,bias) {
+  const cols=vertical?w:h, rows=vertical?h:w;
+  let prev=new Float32Array(cols), next=new Float32Array(cols);
+  const back=new Int8Array(rows*cols), path=new Int32Array(rows);
+  for(let row=0; row<rows; row++) {
+    for(let col=0; col<cols; col++) {
+      const k=4*(vertical ? row*w+col : col*w+row);
+      let best=col;
+      if(col && prev[col-1]+2<prev[best]) best=col-1;
+      if(col+1<cols && prev[col+1]+2<prev[best]) best=col+1;
+      back[row*cols+col]=best-col;
+      let cost=0;
+      for(let j=k;j<k+3;j++) {
+        cost+=Math.abs(a[j]-b[j]);
+        if(col) {
+          const s=vertical?4:4*w;
+          cost+=(Math.abs(a[j]-a[j-s])+Math.abs(b[j]-b[j-s]));
+        }
+      }
+      const d=Math.abs(2*col/cols-1);
+      // Optionally steer the join toward one side when a tall object changes perspective.
+      const preference=bias ? 260*(col/cols-(bias>0?0.90:0.10))**2 : 0;
+      next[col]=prev[best]+(best===col?0:2)+cost+5*d*d+900*Math.max(0,d-0.96)+preference;
+    }
+    [prev,next]=[next,prev];
+  }
+  let col=prev.indexOf(Math.min(...prev));
+  for(let row=rows-1;row>=0;row--) {
+    path[row]=col;
+    col+=back[row*cols+col];
+  }
+  return path;
+}
+
+function compose(frames,correct,preference=0) {
+  const box=bounds(frames);
+  if(box.width>16384 || box.height>16384 || box.width*box.height>40000000)
+    throw Error('Image too large. Move frames closer or use fewer frames (40 MP maximum).');
+  const output=surface(box.width,box.height);
+  const ctx=output.getContext('2d',{willReadFrequently:true});
+  const tables=correct && frames.length>1 ? balance(frames) : null;
+  for(const [i,f] of frames.entries()) {
+    const x=f.x-box.x, y=f.y-box.y;
+    const tile=surface(f.width,f.height), t=tile.getContext('2d',{willReadFrequently:true});
+    t.drawImage(f.image,0,0);
+    const pixels=t.getImageData(0,0,f.width,f.height), data=pixels.data;
+    if(tables) {
+      const [r,g,b]=tables[i];
+      for(let j=0;j<data.length;j+=4) {
+        data[j]=r[data[j]]; data[j+1]=g[data[j+1]]; data[j+2]=b[data[j+2]];
+      }
+      t.putImageData(pixels,0,0);
+    }
+    const {base,rect}=neighbour(frames,i);
+    if(base) {
+      const {width:w,height:h}=rect, tx=rect.x-f.x, ty=rect.y-f.y;
+      const a=ctx.getImageData(x+tx,y+ty,w,h).data, b=t.getImageData(tx,ty,w,h).data;
+      const dx=f.x+f.width/2-base.x-base.width/2, dy=f.y+f.height/2-base.y-base.height/2;
+      const vertical=Math.abs(dx)/f.width>=Math.abs(dy)/f.height;
+      const sign=(vertical?dx:dy)>=0 ? 1 : -1;
+      const path=seam(a,b,w,h,vertical,sign*preference);
+      const feather=Math.min(24,(vertical?w:h)/5);
+      for(let v=0;v<h;v++) for(let u=0;u<w;u++) {
+        const d=vertical ? u-path[v] : v-path[u];
+        const k=4*((v+ty)*f.width+u+tx)+3;
+        data[k]*=1-(a[4*(v*w+u)+3]/255)*Math.max(0,Math.min(1,0.5-sign*d/feather));
+      }
+      t.putImageData(pixels,0,0);
+    }
+    ctx.drawImage(tile,x,y);
+    tile.width=0;
+  }
+  return output;
+}
+
+const $=id=>document.getElementById(id);
+const video=$('cam'), stage=$('stage'), preview=$('preview');
+const frames=[];
+let selected, composite, stitching=false, adjusting=false, busy=false;
+let zoom=1, panX=0, panY=0, fitted=true, drag=null, timer, cameraRequest=0;
+
+function message(text='',warning=false) {
+  $('message').textContent=text;
+  $('message').hidden=!text;
+  $('message').classList.toggle('warn',warning);
+}
+function download(canvas,name) {
+  if(!canvas) return;
+  canvas.toBlob(blob=>{
+    if(!blob) return message('PNG export failed. Try a smaller set of frames.',true);
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(blob);
+    link.download=name;
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  },'image/png');
+}
+
+// A plain snapshot never enters the stitch queue.
+function capture() {
+  const canvas=surface(video.videoWidth,video.videoHeight);
+  canvas.getContext('2d').drawImage(video,0,0);
+  return canvas;
+}
+$('snap').onclick=()=>download(capture(),'snapshot.png');
+function cameraState(ready,title,info) {
+  $('status').textContent=ready?'Camera live':'Camera off';
+  $('dot').classList.toggle('live',ready);
+  $('snap').disabled=!ready;
+  $('add').disabled=!ready || busy;
+  $('offline').hidden=stitching || ready;
+  $('stop').hidden=!ready;
+  $('camera').hidden=!ready || $('camera').length<2;
+  $('start').hidden=ready;
+  $('cameraTitle').textContent=title || '';
+  $('cameraInfo').textContent=info || '';
+  if(!stitching) dimensions();
+}
+function stopCamera() {
+  cameraRequest++;
+  video.srcObject?.getTracks().forEach(track=>track.stop());
+  video.srcObject=null;
+  cameraState(false,'Camera off','Start the camera or import overlapping photos.');
+}
+async function startCamera(deviceId) {
+  stopCamera();
+  const request=cameraRequest;
+  $('cameraTitle').textContent='Connecting to camera…';
+  $('cameraInfo').textContent='Allow camera access, or import photos to work without a camera.';
+  $('status').textContent='Connecting';
+  $('start').hidden=true;
+  if(!navigator.mediaDevices?.getUserMedia)
+    return cameraState(false,'Camera unavailable','Open this page over HTTPS or localhost, or import photos.');
+  try {
+    const constraints={width:{ideal:1920},height:{ideal:1080}};
+    if(deviceId) constraints.deviceId={exact:deviceId};
+    const stream=await navigator.mediaDevices.getUserMedia({video:constraints,audio:false});
+    if(request!==cameraRequest) return stream.getTracks().forEach(track=>track.stop());
+    video.srcObject=stream;
+    const track=stream.getVideoTracks()[0];
+    track.onended=()=>{if(request===cameraRequest) stopCamera();};
+    await video.play();
+    if(request!==cameraRequest) return;
+    cameraState(true);
+    const devices=await navigator.mediaDevices.enumerateDevices().catch(()=>[]);
+    if(request!==cameraRequest) return;
+    $('camera').replaceChildren();
+    for(const device of devices.filter(d=>d.kind==='videoinput'))
+      $('camera').add(new Option(device.label || 'Camera '+($('camera').length+1),device.deviceId));
+    $('camera').value=track.getSettings().deviceId || '';
+    $('camera').hidden=$('camera').length<2;
+  } catch(error) {
+    if(request!==cameraRequest) return;
+    stopCamera();
+    cameraState(false,'Camera unavailable',error.name==='NotAllowedError' ?
+      'Allow camera access in your browser, or import photos to stitch them.' :
+      'Connect a camera and try again, or import photos to stitch them.');
+  }
+}
+$('start').onclick=()=>startCamera();
+$('camera').onchange=event=>startCamera(event.target.value);
+$('stop').onclick=stopCamera;
+window.addEventListener('pagehide',stopCamera);
+
+function dimensions() {
+  const box=stitching ? bounds(frames) : {width:video.videoWidth,height:video.videoHeight};
+  $('size').textContent=stitching || !$('snap').disabled ? box.width+' × '+box.height+' px' : '';
+}
+function listFrames() {
+  const list=$('list');
+  list.replaceChildren();
+  $('count').textContent=frames.length;
+  if(!frames.length) list.innerHTML='<div id="empty"><svg><use href="#layers"/></svg><strong>No frames yet</strong>Use Add frame or drop photos here to begin.</div>';
+  for(const [i,f] of frames.entries()) {
+    const row=document.createElement('div');
+    row.className='item'+(selected===f?' active':'');
+    row.innerHTML='<button class="frame plain"><span></span></button><button class="plain small" aria-label="Remove frame '+(i+1)+'">✕</button>';
+    const [pick,remove]=row.querySelectorAll('button');
+    pick.prepend(f.thumb);
+    pick.title=f.name;
+    const name=pick.querySelector('span'), detail=document.createElement('small');
+    name.textContent=f.name;
+    detail.textContent=f.unmatched?'Check alignment':i===0?'Reference':f.manual?'Manual position':f.matches+' matches';
+    detail.classList.toggle('warn',!!f.unmatched);
+    name.append(detail);
+    pick.disabled=remove.disabled=busy;
+    pick.onclick=()=>{
+      selected=f;
+      if(!stitching) showStitch(true);
+      else {listFrames(); draw();}
+      stage.focus({preventScroll:true});
+    };
+    remove.onclick=()=>removeFrame(i);
+    list.append(row);
+  }
+  $('open').disabled=$('stitchTab').disabled=$('clear').disabled=!frames.length || busy;
+  $('align').disabled=$('adjust').disabled=frames.length<2 || busy;
+  $('import').disabled=$('seam').disabled=$('balance').disabled=$('captureTab').disabled=busy;
+  $('add').disabled=busy || $('snap').disabled;
+  $('save').disabled=busy || !composite;
+}
+
+function position(i) {
+  const f=frames[i];
+  f.manual=f.unmatched=false;
+  f.x=f.y=0;
+  if(!i) return;
+  let best=null, base;
+  // Prefer the last capture. Search earlier frames as well when starting a new row.
+  for(let j=i-1;j>=0;j--) {
+    const candidate=match(frames[j],f);
+    if(candidate && (!best || candidate.count>best.count)) {
+      best=candidate; base=frames[j];
+      if(best.count>=12) break;
+    }
+  }
+  if(best) {
+    f.x=base.x+best.x; f.y=base.y+best.y; f.matches=best.count;
+  } else {
+    const box=bounds(frames.slice(0,i));
+    f.x=box.x+box.width; f.y=box.y; f.unmatched=true;
+  }
+}
+function addImage(image,name) {
+  const {width,height}=image;
+  if(!width || !height || width*height>20000000 || Math.max(width,height)>16384)
+    throw Error('Unsupported frame dimensions');
+  const thumb=surface(144,Math.max(1,Math.min(180,Math.round(height*144/width))));
+  thumb.getContext('2d').drawImage(image,0,0,thumb.width,thumb.height);
+  const frame={image,width,height,thumb,name,points:features(image)};
+  frames.push(frame);
+  position(frames.length-1);
+  selected=frame;
+}
+function removeFrame(index) {
+  const [removed]=frames.splice(index,1);
+  removed.image.close?.();
+  if(selected===removed) selected=frames[Math.min(index,frames.length-1)];
+  if(frames.length) {
+    frames[0].unmatched=false;
+    for(let i=1;i<frames.length;i++) frames[i].manual=true;
+  }
+  showStitch(stitching && !!frames.length);
+}
+$('clear').onclick=()=>{
+  if(!confirm('Remove all frames from this session?')) return;
+  for(const f of frames) f.image.close?.();
+  frames.length=0;
+  selected=null;
+  showStitch(false);
+};
+const pause=()=>new Promise(resolve=>setTimeout(resolve,25));
+async function process(items,mode) {
+  if(busy || !items.length) return;
+  busy=true;
+  clearTimeout(timer);
+  drag=null;
+  listFrames();
+  let failed=0;
+  for(const [i,item] of items.entries()) {
+    message('Aligning frame '+(i+1)+' of '+items.length+'…');
+    await pause();
+    try {
+      if(mode==='align') position(i);
+      if(mode==='camera') addImage(item,'Snapshot '+(frames.length+1));
+      if(mode==='file') {
+        if(!/\.(png|jpe?g|bmp|webp)$/i.test(item.name) && !/^image\/(png|jpeg|bmp|webp)$/.test(item.type))
+          throw Error('Unsupported image');
+        const bitmap=await createImageBitmap(item);
+        try {addImage(bitmap,item.name);} catch(e) {bitmap.close();throw e;}
+      }
+    } catch(e) {failed++; console.warn(e);}
+  }
+  busy=false;
+  showStitch(mode!=='camera' && !!frames.length);
+  $('list').scrollTop=$('list').scrollHeight;
+  if(failed) message(failed+' frame(s) could not be processed. Use PNG, JPEG, BMP or WebP up to 20 MP each.',true);
+}
+$('add').onclick=()=>process([capture()],'camera');
+$('align').onclick=()=>process(frames,'align');
+$('import').onclick=()=>$('files').click();
+$('files').onchange=event=>{
+  process([...event.target.files],'file');
+  event.target.value='';
+};
+window.addEventListener('dragover',event=>{event.preventDefault();$('drop').hidden=busy;});
+window.addEventListener('dragleave',event=>{if(!event.relatedTarget) $('drop').hidden=true;});
+window.addEventListener('drop',event=>{
+  event.preventDefault();
+  $('drop').hidden=true;
+  process([...event.dataTransfer.files],'file');
+});
+
+function showStitch(on) {
+  stitching=on;
+  adjusting=false;
+  drag=null;
+  clearTimeout(timer);
+  message();
+  composite=null;
+  $('captureTab').setAttribute('aria-pressed',!on);
+  $('stitchTab').setAttribute('aria-pressed',on);
+  $('title').textContent=on?'Stitched preview':'Live preview';
+  video.hidden=$('captureTools').hidden=$('open').hidden=$('cameraHelp').hidden=on;
+  $('offline').hidden=on || !$('snap').disabled;
+  preview.hidden=$('stitchTools').hidden=$('settings').hidden=$('align').hidden=!on;
+  stage.className=on?'pan':'';
+  $('adjust').setAttribute('aria-pressed',false);
+  $('hint').textContent='Drag to pan. Scroll to zoom. Select a frame and use Adjust to move it.';
+  listFrames();
+  dimensions();
+  if(on) {fitted=true; rebuild();}
+  else if(frames.length) message(frames.length+(frames.length===1?' frame':' frames')+' collected. Add another or open Stitch.');
+}
+$('captureTab').onclick=()=>showStitch(false);
+$('stitchTab').onclick=$('open').onclick=()=>showStitch(true);
+$('balance').onchange=$('seam').onchange=rebuild;
+$('save').onclick=()=>{
+  if(adjusting) $('adjust').click();
+  download(composite,'stitched.png');
+};
+
+function rebuild() {
+  clearTimeout(timer);
+  if(!stitching) return;
+  dimensions();
+  composite=null;
+  try {
+    composite=compose(frames,$('balance').checked,Number($('seam').value));
+    const missed=frames.find(f=>f.unmatched);
+    if(missed) message('No reliable match for '+missed.name+'. Placed beside the others. Select it and use Adjust.',true);
+    else message();
+  } catch(e) {message(e.message || 'Unable to build this image. Try fewer frames.',true);}
+  $('save').disabled=!composite || busy;
+  draw();
+}
+function fit() {fitted=true;draw();}
+function draw() {
+  if(!stitching) return;
+  const w=stage.clientWidth, h=stage.clientHeight, ratio=Math.min(2,window.devicePixelRatio || 1);
+  if(preview.width!==Math.round(w*ratio) || preview.height!==Math.round(h*ratio)) {
+    preview.width=Math.round(w*ratio); preview.height=Math.round(h*ratio);
+  }
+  const ctx=preview.getContext('2d'), box=bounds(frames);
+  if(fitted) {
+    zoom=Math.min((w-32)/box.width,(h-32)/box.height,2);
+    panX=(w-box.width*zoom)/2-box.x*zoom;
+    panY=(h-box.height*zoom)/2-box.y*zoom;
+  }
+  $('zoom').textContent=Math.round(zoom*100)+'%';
+  ctx.setTransform(ratio,0,0,ratio,0,0);
+  ctx.clearRect(0,0,w,h);
+  ctx.translate(panX,panY);
+  ctx.scale(zoom,zoom);
+  ctx.imageSmoothingEnabled=zoom<2;
+  if(!adjusting && composite) ctx.drawImage(composite,box.x,box.y);
+  else {
+    for(const f of frames) if(f!==selected) ctx.drawImage(f.image,f.x,f.y);
+    ctx.globalAlpha=adjusting ? 0.62 : 1;
+    ctx.drawImage(selected.image,selected.x,selected.y);
+    ctx.globalAlpha=1;
+    ctx.strokeStyle='#70e1c0';
+    ctx.lineWidth=2/zoom;
+    ctx.strokeRect(selected.x,selected.y,selected.width,selected.height);
+  }
+}
+function zoomBy(factor,x=stage.clientWidth/2,y=stage.clientHeight/2) {
+  if(!stitching) return;
+  fitted=false;
+  const next=Math.max(0.005,Math.min(12,zoom*factor));
+  panX=x+(panX-x)*next/zoom; panY=y+(panY-y)*next/zoom;
+  zoom=next;
+  draw();
+}
+$('minus').onclick=()=>zoomBy(0.8);
+$('plusZoom').onclick=()=>zoomBy(1.25);
+$('fit').onclick=fit;
+stage.addEventListener('wheel',event=>{
+  if(!stitching) return;
+  event.preventDefault();
+  const rect=stage.getBoundingClientRect();
+  zoomBy(Math.exp(-Math.sign(event.deltaY)*0.14),event.clientX-rect.left,event.clientY-rect.top);
+},{passive:false});
+new ResizeObserver(draw).observe(stage);
+
+$('adjust').onclick=()=>{
+  adjusting=!adjusting;
+  $('adjust').setAttribute('aria-pressed',adjusting);
+  stage.className=adjusting?'adjust':'pan';
+  $('hint').textContent=adjusting ?
+    'Drag the outlined frame or use arrow keys. Shift moves 10 px. Press Adjust again to see the blend.' :
+    'Drag to pan. Scroll to zoom. Select a frame and use Adjust to move it.';
+  stage.focus({preventScroll:true});
+  draw();
+};
+function move(x,y) {
+  fitted=false;
+  selected.x=Math.round(x); selected.y=Math.round(y);
+  selected.manual=true; selected.unmatched=false;
+  composite=null;
+  $('save').disabled=true;
+  clearTimeout(timer);
+  dimensions();
+  draw();
+  message(selected.name+'   ·   X '+selected.x+' px   ·   Y '+selected.y+' px');
+}
+stage.onpointerdown=event=>{
+  if(!stitching || busy || drag || event.button!==0) return;
+  stage.setPointerCapture(event.pointerId);
+  stage.focus({preventScroll:true});
+  const moving=adjusting && !event.altKey;
+  drag={id:event.pointerId,x:event.clientX,y:event.clientY,moving,
+        left:moving?selected.x:panX,top:moving?selected.y:panY};
+  stage.classList.add('dragging');
+};
+stage.onpointermove=event=>{
+  if(!drag || drag.id!==event.pointerId) return;
+  const dx=event.clientX-drag.x, dy=event.clientY-drag.y;
+  if(drag.moving) move(drag.left+dx/zoom,drag.top+dy/zoom);
+  else {fitted=false;panX=drag.left+dx;panY=drag.top+dy;draw();}
+};
+stage.onlostpointercapture=()=>{
+  stage.classList.remove('dragging');
+  if(drag?.moving && !composite) {listFrames();rebuild();}
+  drag=null;
+};
+stage.onkeydown=event=>{
+  if(!stitching || !adjusting || busy || drag) return;
+  const delta={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[event.key];
+  if(!delta) return;
+  event.preventDefault();
+  const step=event.shiftKey?10:1;
+  move(selected.x+step*delta[0],selected.y+step*delta[1]);
+  timer=setTimeout(()=>{listFrames();rebuild();},220);
+};
+listFrames();
+startCamera();
+</script>
+</body>
+</html>
