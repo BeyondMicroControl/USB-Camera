@@ -240,7 +240,10 @@
       </div>
       <button id="open" disabled><svg><use href="#layers"/></svg>Stitch frames</button>
       <div id="settings" hidden>
-        <label><input id="balance" type="checkbox" checked> Balance lighting</label>
+        <label for="alignMethod">Frame alignment <select id="alignMethod"><option value="rigid">Translation + rotation</option><option value="translation">Translation only</option></select></label>
+        <label style="margin-top:10px"><input id="useWasm" type="checkbox" checked> Use WebAssembly for blending</label>
+        <p id="wasmStatus" role="status" hidden></p>
+        <label style="margin-top:10px"><input id="balance" type="checkbox" checked> Balance lighting</label>
         <label style="margin-top:10px">Join <select id="seam" aria-label="Seam preference"><option value="0">Automatic</option><option value="1">Prefer earlier frame</option><option value="-1">Prefer later frame</option></select></label>
         <p style="margin-top:10px" id="hint">Check frames and use Adjust to move or rotate them together. Drag to pan or scroll to zoom.</p>
       </div>
@@ -482,6 +485,49 @@ function match(a,b,reference=0) {
   return {x:Math.round(axis.c*x-axis.s*y),y:Math.round(axis.s*x+axis.c*y),rotation,count:group.length};
 }
 
+function matchTranslation(a,b) {
+  if (a.width!==b.width || a.height!==b.height) return null;
+  const left=matchPoints(a), right=matchPoints(b);
+  const reverse=right.map(()=>({best:0}));
+  const pairs=[];
+  for(const p of left) {
+    let best=0, second=0, index=-1;
+    for(let j=0; j<right.length; j++) {
+      const q=right[j];
+      let corr=0;
+      for(let k=0;k<121;k++) corr+=p.patch[k]*q.patch[k];
+      if(corr>reverse[j].best) reverse[j]={best:corr,p};
+      if(corr>best) { second=best; best=corr; index=j; }
+      else if(corr>second) second=corr;
+    }
+    if(best<0.76 || 1-best>0.88*(1-second)) continue;
+    const q=right[index];
+    pairs.push({p,index,x:p.x-q.x,y:p.y-q.y});
+  }
+  const votes=pairs.filter(m=>reverse[m.index].p===m.p);
+  const radius=Math.max(4,Math.max(a.width,a.height)*0.009);
+  let group=[];
+  for(const v of votes) {
+    const nearby=votes.filter(m=>(v.x-m.x)**2+(v.y-m.y)**2<=radius**2);
+    if(nearby.length>group.length) group=nearby;
+  }
+  if(group.length<4 || group.length<votes.length*0.12) return null;
+  const spread=axis=>Math.max(...group.map(m=>m.p[axis]))-Math.min(...group.map(m=>m.p[axis]));
+  if(Math.max(spread('x'),spread('y'))<0.12*Math.min(a.width,a.height)) return null;
+  const x=Math.round(median(group.map(m=>m.x))), y=Math.round(median(group.map(m=>m.y)));
+  if((a.width-Math.abs(x))*(a.height-Math.abs(y))<0.06*a.width*a.height) return null;
+  return {x,y,count:group.length};
+}
+
+
+function matchPoints(frame) {
+  if(!frame.rotation) return frame.points;
+  const {c,s}=trig(frame.rotation), cx=frame.width/2, cy=frame.height/2;
+  return frame.points.map(({x,y,patch})=>({
+    x:cx+c*(x-cx)-s*(y-cy), y:cy+s*(x-cx)+c*(y-cy), patch
+  }));
+}
+
 // Positions refer to the unrotated source. Keep its pixels intact and apply
 // the same centre transform for display, picking, matching and final output.
 function trig(degrees) {
@@ -612,6 +658,40 @@ function seam(a,b,w,h,vertical,bias,rotated) {
   return path;
 }
 
+// Embedded WebAssembly accelerates the overlap alpha calculation. It needs no
+// downloads. A failed compilation or allocation falls back to JavaScript.
+const blendModule='AGFzbQEAAAABDwFgC39/f39/f39/f398AAMCAQAFAwEAAQcSAgZtZW1vcnkCAAVibGVuZAAACsoBAccBAgR/AXwCQANAIAsgAyAEbE8NASALIANwIQwgCyADbiENIA0gBmogB2wgDGogBWpBBGxBA2ohDiAIBH8gDCACIA1BBGxqKAIAawUgDSACIAxBBGxqKAIAawu3IQ8gASAOaiABIA5qLQAAuEQAAAAAAADwPyAAIAtBBGxqQQNqLQAAuEQAAAAAAOBvQKNEAAAAAAAAAABEAAAAAAAA8D9EAAAAAAAA4D8gCbcgD6IgCqOhpKWioaKeqjoAACALQQFqIQsMAAsLCw==';
+let wasmBlend=null, wasmError=false;
+try {
+  const bytes=Uint8Array.from(atob(blendModule),c=>c.charCodeAt(0));
+  wasmBlend=new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
+} catch(e) {wasmError=true;}
+function updateWasmStatus() {
+  const status=$('wasmStatus');
+  status.hidden=!wasmError || !$('useWasm').checked;
+  status.textContent='WebAssembly unavailable. Using JavaScript blending.';
+}
+function blendOverlap(data,a,path,w,h,tx,ty,frameWidth,vertical,sign,feather) {
+  if($('useWasm').checked && wasmBlend) {
+    try {
+      const aOffset=0, dataOffset=a.byteLength, pathOffset=(dataOffset+data.byteLength+3)&~3;
+      const size=pathOffset+path.byteLength, memory=wasmBlend.memory;
+      if(size>memory.buffer.byteLength) memory.grow(Math.ceil((size-memory.buffer.byteLength)/65536));
+      const bytes=new Uint8Array(memory.buffer);
+      bytes.set(a,aOffset); bytes.set(data,dataOffset);
+      new Int32Array(memory.buffer,pathOffset,path.length).set(path);
+      wasmBlend.blend(aOffset,dataOffset,pathOffset,w,h,tx,ty,frameWidth,+vertical,sign,feather);
+      data.set(bytes.subarray(dataOffset,dataOffset+data.byteLength));
+      return;
+    } catch(e) {wasmError=true;wasmBlend=null;updateWasmStatus();}
+  }
+  for(let v=0;v<h;v++) for(let u=0;u<w;u++) {
+    const d=vertical ? u-path[v] : v-path[u];
+    const k=4*((v+ty)*frameWidth+u+tx)+3;
+    data[k]*=1-(a[4*(v*w+u)+3]/255)*Math.max(0,Math.min(1,0.5-sign*d/feather));
+  }
+}
+
 function compose(inputs,correct,preference=0) {
   const box=bounds(inputs);
   const frames=inputs.map(f=>frameBox(f,inputs.length===1));
@@ -646,11 +726,7 @@ function compose(inputs,correct,preference=0) {
       const sign=(vertical?dx:dy)>=0 ? 1 : -1;
       const path=seam(a,b,w,h,vertical,sign*preference,!!(base.source || f.source));
       const feather=Math.min(24,(vertical?w:h)/5);
-      for(let v=0;v<h;v++) for(let u=0;u<w;u++) {
-        const d=vertical ? u-path[v] : v-path[u];
-        const k=4*((v+ty)*f.width+u+tx)+3;
-        data[k]*=1-(a[4*(v*w+u)+3]/255)*Math.max(0,Math.min(1,0.5-sign*d/feather));
-      }
+      blendOverlap(data,a,path,w,h,tx,ty,f.width,vertical,sign,feather);
       t.putImageData(pixels,0,0);
     }
     ctx.drawImage(tile,x,y);
@@ -1016,7 +1092,7 @@ function listFrames() {
   $('loadProject').disabled=busy;
   $('align').disabled=frames.length<2 || busy;
   $('adjust').disabled=!frames.length || busy;
-  $('lens').disabled=$('import').disabled=$('seam').disabled=$('balance').disabled=$('captureTab').disabled=busy;
+  $('lens').disabled=$('import').disabled=$('seam').disabled=$('balance').disabled=$('captureTab').disabled=$('alignMethod').disabled=$('useWasm').disabled=busy;
   $('snap').disabled=$('add').disabled=busy || !cameraReady;
   $('save').disabled=busy || !composite;
 }
@@ -1081,7 +1157,7 @@ function position(i) {
   let best=null, base;
   // Prefer the last capture. Search earlier frames as well when starting a new row.
   for(let j=i-1;j>=0;j--) {
-    const candidate=match(frames[j],f,frames[0].rotation);
+    const candidate=$('alignMethod').value==='translation' ? matchTranslation(frames[j],f) : match(frames[j],f,frames[0].rotation);
     if(candidate && (!best || candidate.count>best.count)) {
       best=candidate; base=frames[j];
       if(best.count>=12) break;
@@ -1089,7 +1165,7 @@ function position(i) {
   }
   if(best) {
     f.manual=f.unmatched=false;
-    f.x=base.x+best.x; f.y=base.y+best.y; f.rotation=best.rotation; f.matches=best.count;
+    f.x=base.x+best.x; f.y=base.y+best.y; if(best.rotation!==undefined) f.rotation=best.rotation; f.matches=best.count;
   } else {
     // Keep an existing placement if re-alignment fails. Only new images
     // need a provisional spot to the right of the mosaic.
@@ -1258,7 +1334,7 @@ $('saveProject').onclick=async()=>{
     const ids=new Map(sources.map((p,i)=>[p.original,i]));
     const header={type:projectType,version:1,selected:frames.indexOf(selected),
       selection:frames.flatMap((f,i)=>selection.has(f)?[i]:[]),
-      settings:{...captureSettings(),balance:$('balance').checked,seam:+$('seam').value},
+      settings:{...captureSettings(),balance:$('balance').checked,seam:+$('seam').value,alignment:$('alignMethod').value,wasm:$('useWasm').checked},
       // Version 1 readers require integer x/y and ignore optional transform fields.
       frames:frames.map(({original,x,y,rotation,manual,unmatched,matches=0})=>({
         source:ids.get(original),x:Math.round(x),y:Math.round(y),manual,unmatched,matches,
@@ -1300,7 +1376,7 @@ function validateProject(project) {
     Number.isFinite(t.lensStrength) && Math.abs(t.lensStrength)<=.25;
   if(!Array.isArray(images) || !images.length || !Array.isArray(items) ||
      !integer(index) || (items.length ? index<0 || index>=items.length : index!==-1) ||
-     !validTone(s) || typeof s.balance!=='boolean' || ![-1,0,1].includes(s.seam))
+     !validTone(s) || typeof s.balance!=='boolean' || ![-1,0,1].includes(s.seam) || (s.alignment!==undefined && !['rigid','translation'].includes(s.alignment)) || (s.wasm!==undefined && typeof s.wasm!=='boolean'))
     throw Error('Invalid project settings.');
   if(!Array.isArray(project.selection) ||
      project.selection.some(i=>!integer(i) || i<0 || i>=items.length) ||
@@ -1381,6 +1457,9 @@ async function loadProject(file) {
   contrast.value=s.contrast;
   $('balance').checked=s.balance;
   $('seam').value=s.seam;
+  $('alignMethod').value=s.alignment ?? 'rigid';
+  $('useWasm').checked=s.wasm ?? true;
+  updateWasmStatus();
   projectBusy(false);
   showStitch(!!frames.length);
   $('list').querySelector('.active')?.scrollIntoView({block:'nearest'});
@@ -1418,6 +1497,8 @@ function showStitch(on) {
 $('captureTab').onclick=()=>showStitch(false);
 $('stitchTab').onclick=$('open').onclick=()=>showStitch(true);
 $('balance').onchange=$('seam').onchange=rebuild;
+$('useWasm').onchange=()=>{updateWasmStatus();rebuild();};
+updateWasmStatus();
 $('save').onclick=()=>{
   if(adjusting) $('adjust').click();
   download(composite,'stitched.png');
@@ -1431,7 +1512,7 @@ function rebuild() {
   try {
     composite=compose(frames,$('balance').checked,Number($('seam').value));
     const missed=frames.find(f=>f.unmatched);
-    if(missed) message('No reliable match for '+missed.name+' within ±10°. Select it and use Adjust.',true);
+    if(missed) message('No reliable match for '+missed.name+'. Select it and use Adjust.',true);
     else message();
   } catch(e) {message(e.message || 'Unable to build this image. Try fewer frames.',true);}
   $('save').disabled=!composite || busy;
@@ -1468,22 +1549,32 @@ function draw() {
   ctx.lineWidth=2/zoom;
   for(const f of selection) paintFrame(ctx,f,true);
 }
+let queuedDraw=false;
+function scheduleDraw() {
+  if(queuedDraw) return;
+  queuedDraw=true;
+  const callback=()=>{queuedDraw=false;draw();};
+  if(typeof requestAnimationFrame==='function') requestAnimationFrame(callback);
+  else callback();
+}
 function zoomBy(factor,x=stage.clientWidth/2,y=stage.clientHeight/2) {
   if(!stitching || drag) return;
   fitted=false;
   const next=Math.max(0.005,Math.min(12,zoom*factor));
   panX=x+(panX-x)*next/zoom; panY=y+(panY-y)*next/zoom;
   zoom=next;
-  draw();
+  scheduleDraw();
 }
-$('minus').onclick=()=>zoomBy(0.8);
-$('plusZoom').onclick=()=>zoomBy(1.25);
+$('minus').onclick=()=>zoomBy(1/1.1);
+$('plusZoom').onclick=()=>zoomBy(1.1);
 $('fit').onclick=fit;
 stage.addEventListener('wheel',event=>{
   if(!stitching) return;
   event.preventDefault();
   const rect=stage.getBoundingClientRect();
-  zoomBy(Math.exp(-Math.sign(event.deltaY)*0.14),event.clientX-rect.left,event.clientY-rect.top);
+  const scale=event.deltaMode===1 ? 16 : event.deltaMode===2 ? stage.clientHeight : 1;
+  const delta=Math.max(-120,Math.min(120,event.deltaY*scale));
+  zoomBy(Math.exp(-delta*0.0008),event.clientX-rect.left,event.clientY-rect.top);
 },{passive:false});
 new ResizeObserver(draw).observe(stage);
 
@@ -1529,7 +1620,7 @@ function rotateSelection(delta) {
   clearTimeout(timer);
   dimensions();
   draw();
-  timer=setTimeout(()=>{listFrames();rebuild();},220);
+  timer=setTimeout(()=>{listFrames();if(!adjusting) rebuild();},220);
 }
 function setAngle(value) {
   if(value==='' || !Number.isFinite(+value) || Math.abs(+value)>180) return rotationControls();
@@ -1549,6 +1640,7 @@ $('zeroAngle').onclick=()=>setAngle(0);
 
 $('adjust').onclick=()=>{
   adjusting=!adjusting;
+  if(!adjusting && !composite) rebuild();
   rotationControls();
   $('adjust').setAttribute('aria-pressed',adjusting);
   stage.className=adjusting?'adjust':'pan';
@@ -1571,7 +1663,7 @@ function move(x,y) {
   $('save').disabled=true;
   clearTimeout(timer);
   dimensions();
-  draw();
+  scheduleDraw();
   message((selection.size>1?selection.size+' frames':selected.name)+'   ·   X '+Math.round(selected.x)+' px   ·   Y '+Math.round(selected.y)+' px');
 }
 stage.onpointerdown=event=>{
@@ -1596,11 +1688,11 @@ stage.onpointermove=event=>{
   if(!drag || drag.id!==event.pointerId) return;
   const dx=event.clientX-drag.x, dy=event.clientY-drag.y;
   if(drag.moving) move(drag.left+dx/zoom,drag.top+dy/zoom);
-  else {fitted=false;panX=drag.left+dx;panY=drag.top+dy;draw();}
+  else {fitted=false;panX=drag.left+dx;panY=drag.top+dy;scheduleDraw();}
 };
 stage.onlostpointercapture=()=>{
   stage.classList.remove('dragging');
-  if(drag?.moving && !composite) {listFrames();rebuild();}
+  if(drag?.moving && !composite) {listFrames();if(!adjusting) rebuild();}
   drag=null;
 };
 stage.onkeydown=event=>{
@@ -1617,7 +1709,7 @@ stage.onkeydown=event=>{
   event.preventDefault();
   const step=event.shiftKey?10:1;
   move(selected.x+step*delta[0],selected.y+step*delta[1]);
-  timer=setTimeout(()=>{listFrames();rebuild();},220);
+  timer=setTimeout(()=>{listFrames();if(!adjusting) rebuild();},220);
 };
 listFrames();
 startCamera();
