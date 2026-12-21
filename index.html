@@ -85,6 +85,12 @@
   #voiceStatus {padding:10px 18px;font-size:13px;color:#c6d0dc;border-top:1px solid var(--line);background:#15181c}
   #voiceStatus[hidden] {display:none}
   #seam {width:auto;min-width:0;flex:1;padding:6px}
+  #rotationTools {padding:9px 16px;border-top:1px solid var(--line);justify-content:center;flex-wrap:wrap;gap:8px}
+  #rotationTools .row {gap:5px;flex-wrap:wrap;justify-content:center}
+  #turn {flex:1;min-width:100px;max-width:360px;cursor:pointer}
+  #angle {width:83px;background:#101215;color:var(--mint);border:1px solid #454c56;
+    font:13px ui-monospace,monospace;text-align:right;padding:6px;border-radius:6px}
+  #rotationTools button {padding:5px 8px}
   #zoom {min-width:44px;text-align:center}
   .tones {display:grid;grid-template-columns:1fr 1fr auto auto;align-items:center;gap:16px;
     padding:10px 18px;border-top:1px solid var(--line)}
@@ -199,6 +205,18 @@
         <button id="add" class="primary" disabled><svg><use href="#plus"/></svg>Add frame</button>
       </div>
     </div>
+    <div id="rotationTools" class="row" role="group" aria-label="Rotate selected frames" hidden>
+      <label id="angleTitle" for="turn">Rotation</label>
+      <input id="turn" type="range" min="-180" max="180" step="0.1" value="0">
+      <div class="row">
+        <button id="left90" class="small" title="Turn 90° counterclockwise">−90°</button>
+        <button id="lessAngle" class="small" title="Turn 0.1° counterclockwise">−0.1°</button>
+        <label><input id="angle" aria-label="Active frame angle in degrees" type="number" min="-180" max="180" step="0.01" value="0">°</label>
+        <button id="moreAngle" class="small" title="Turn 0.1° clockwise">+0.1°</button>
+        <button id="right90" class="small" title="Turn 90° clockwise">+90°</button>
+      </div>
+      <button id="zeroAngle" class="small" title="Return the active frame to 0°, turning the selection with it">Reset angle</button>
+    </div>
     <div id="stitchTools" class="tools" hidden>
       <div class="row">
         <button id="minus" class="small" aria-label="Zoom out">−</button><output id="zoom"></output>
@@ -224,10 +242,10 @@
       <div id="settings" hidden>
         <label><input id="balance" type="checkbox" checked> Balance lighting</label>
         <label style="margin-top:10px">Join <select id="seam" aria-label="Seam preference"><option value="0">Automatic</option><option value="1">Prefer earlier frame</option><option value="-1">Prefer later frame</option></select></label>
-        <p style="margin-top:10px" id="hint">Check frames, then use Adjust to move them together. Drag to pan or scroll to zoom.</p>
+        <p style="margin-top:10px" id="hint">Check frames and use Adjust to move or rotate them together. Drag to pan or scroll to zoom.</p>
       </div>
       <div class="row" style="justify-content:space-between">
-        <button id="align" class="small" hidden>Auto-align</button>
+        <button id="align" class="small" title="Align positions and correct up to 10° relative to the first frame" hidden>Auto-align ±10°</button>
         <button id="clear" class="plain small" disabled>Clear all</button>
       </div>
       <div class="project">
@@ -270,22 +288,19 @@ function surface(width,height) {
   c.width=width; c.height=height;
   return c;
 }
-// Fixed-height camera: estimate translation from distinctive, locally normalised patches.
+// Fixed-height camera: estimate rigid motion from distinctive, locally normalised patches.
 // Keeping every transform in source pixels avoids repeated resampling of small lettering.
 function features(image) {
   // Average whole source blocks so browser-specific resizing filters cannot
   // change which corners are chosen. Use the same sampling grid for every tile.
   const step = Math.ceil(Math.max(image.width, image.height)/1000);
   const w = Math.floor(image.width/step), h = Math.floor(image.height/step);
-  const c = surface(image.width, image.height), ctx = c.getContext('2d');
-  ctx.drawImage(image, 0, 0);
-  const rgba = ctx.getImageData(0, 0, c.width, c.height).data;
+  const rgba = image.getContext('2d').getImageData(0,0,image.width,image.height).data;
   const gray = new Float32Array(w*h), score = new Float32Array(w*h);
   for (let y=0;y<h*step;y++) for (let x=0;x<w*step;x++) {
     const k=4*(y*image.width+x);
     gray[Math.floor(y/step)*w+Math.floor(x/step)]+=(rgba[k]+2*rgba[k+1]+rgba[k+2])/(4*step*step);
   }
-  c.width=0;
 
   // Smallest eigenvalue of the gradient matrix suppresses straight edges.
   for (let y=12; y<h-12; y++) for (let x=12; x<w-12; x++) {
@@ -318,7 +333,7 @@ function features(image) {
     if (norm<1000) continue;
     norm=Math.sqrt(norm);
     for(let i=0;i<n;i++) patch[i]/=norm;
-    points.push({x:x*step,y:y*step,patch});
+    points.push({x:(x+0.5)*step,y:(y+0.5)*step,patch});
     if (points.length===550) break;
   }
   return points;
@@ -330,9 +345,105 @@ function median(values) {
   return values.length%2 ? values[mid] : (values[mid-1]+values[mid])/2;
 }
 
-function match(a,b) {
-  if (a.width!==b.width || a.height!==b.height) return null;
-  const left=a.points, right=b.points;
+const autoRotationLimit=10;
+
+// Fit p = R q + t in centre-relative source pixels. Only the angle and
+// two translations are free, so a noisy match cannot stretch the PCB.
+function rigidFit(pairs) {
+  let px=0, py=0, qx=0, qy=0;
+  for(const m of pairs) {px+=m.px;py+=m.py;qx+=m.qx;qy+=m.qy;}
+  const n=pairs.length;
+  px/=n; py/=n; qx/=n; qy/=n;
+  let dot=0, cross=0;
+  for(const m of pairs) {
+    const x=m.qx-qx, y=m.qy-qy, u=m.px-px, v=m.py-py;
+    dot+=x*u+y*v;
+    cross+=x*v-y*u;
+  }
+  const theta=Math.atan2(cross,dot), c=Math.cos(theta), s=Math.sin(theta);
+  return {c,s,x:px-c*qx+s*qy,y:py-s*qx-c*qy,angle:theta*180/Math.PI};
+}
+function errorSquared(m,t) {
+  const dx=t.c*m.qx-t.s*m.qy+t.x-m.px, dy=t.s*m.qx+t.c*m.qy+t.y-m.py;
+  return dx*dx+dy*dy;
+}
+function ransac(pairs,width,height) {
+  const n=pairs.length, minimum=Math.max(5,Math.ceil(n*0.12));
+  if(n<minimum) return null;
+  const span=Math.min(width,height)*0.12;
+  const tolerance=Math.max(3,Math.max(width,height)*0.0035);
+  const limit=tolerance*tolerance;
+  let best=null, count=0, error=Infinity;
+  function sample(a,b) {
+    const dx=a.qx-b.qx, dy=a.qy-b.qy;
+    const distance=Math.hypot(dx,dy);
+    if(distance<span/2 || Math.abs(distance-Math.hypot(a.px-b.px,a.py-b.py))>2*tolerance) return;
+    const candidate=rigidFit([a,b]);
+    let size=0, sum=0;
+    for(const pair of pairs) {
+      const d=errorSquared(pair,candidate);
+      if(d<=limit) {size++;sum+=d;}
+    }
+    if(size>count || (size===count && sum<error)) {
+      best=candidate; count=size; error=sum;
+    }
+  }
+  // Exhaust small sets. A fixed seed makes repeated alignment reproducible.
+  if(n<=40) {
+    for(let i=1;i<n;i++) for(let j=0;j<i;j++) sample(pairs[i],pairs[j]);
+  } else {
+    let seed=0x5eed1234;
+    function pick() {
+      seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+      return pairs[Math.floor(seed*n/4294967296)];
+    }
+    for(let i=0;i<800;i++) sample(pick(),pick());
+  }
+  if(count<minimum) return null;
+  // Refit on all agreeing features, then recheck for outliers.
+  let group;
+  for(let i=0;i<3;i++) {
+    group=pairs.filter(m=>errorSquared(m,best)<=limit);
+    if(group.length<minimum) return null;
+    best=rigidFit(group);
+  }
+  const spread=key=>Math.max(...group.map(m=>m[key]))-Math.min(...group.map(m=>m[key]));
+  if(Math.max(spread('px'),spread('py'))<span) return null;
+  return {...best,group};
+}
+
+// Compare patches in the orientation of the first frame. Otherwise two
+// neighbours near opposite limits could be 20 degrees apart in the raw photos.
+function referencePoints(points,degrees) {
+  if(Math.abs(degrees)<1) return points;
+  const {c,s}=trig(degrees);
+  const samples=[];
+  for(let y=-5;y<=5;y++) for(let x=-5;x<=5;x++) {
+    const u=Math.max(0,Math.min(10,5+c*x-s*y));
+    const v=Math.max(0,Math.min(10,5+s*x+c*y));
+    const i=Math.min(9,Math.floor(u)), j=Math.min(9,Math.floor(v));
+    samples.push({k:11*j+i,dx:u-i,dy:v-j});
+  }
+  return points.map(({x,y,patch:src})=>{
+    const patch=new Float32Array(121);
+    let sum=0, norm=0;
+    for(let i=0;i<samples.length;i++) {
+      const {k,dx,dy}=samples[i];
+      patch[i]=(src[k]*(1-dx)+src[k+1]*dx)*(1-dy)+(src[k+11]*(1-dx)+src[k+12]*dx)*dy;
+      sum+=patch[i];
+    }
+    for(let i=0;i<patch.length;i++) norm+=(patch[i]-=sum/patch.length)**2;
+    const length=Math.sqrt(norm) || 1;
+    for(let i=0;i<patch.length;i++) patch[i]/=length;
+    return {x,y,patch};
+  });
+}
+
+
+function match(a,b,reference=0) {
+  if(a.width!==b.width || a.height!==b.height) return null;
+  const base=a.rotation || 0;
+  const left=referencePoints(a.points,normalizeAngle(reference-base)), right=b.points;
   const reverse=right.map(()=>({best:0}));
   const pairs=[];
   for(const p of left) {
@@ -347,27 +458,68 @@ function match(a,b) {
     }
     if(best<0.76 || 1-best>0.88*(1-second)) continue;
     const q=right[index];
-    pairs.push({p,index,x:p.x-q.x,y:p.y-q.y});
+    pairs.push({p,index,px:p.x-a.width/2,py:p.y-a.height/2,qx:q.x-b.width/2,qy:q.y-b.height/2});
   }
   const votes=pairs.filter(m=>reverse[m.index].p===m.p);
-  const radius=Math.max(4,Math.max(a.width,a.height)*0.009);
-  let group=[];
-  for(const v of votes) {
-    const nearby=votes.filter(m=>(v.x-m.x)**2+(v.y-m.y)**2<=radius**2);
-    if(nearby.length>group.length) group=nearby;
-  }
-  if(group.length<4 || group.length<votes.length*0.12) return null;
-  const spread=axis=>Math.max(...group.map(m=>m.p[axis]))-Math.min(...group.map(m=>m.p[axis]));
-  if(Math.max(spread('x'),spread('y'))<0.12*Math.min(a.width,a.height)) return null;
-  const x=Math.round(median(group.map(m=>m.x))), y=Math.round(median(group.map(m=>m.y)));
-  if((a.width-Math.abs(x))*(a.height-Math.abs(y))<0.06*a.width*a.height) return null;
-  return {x,y,count:group.length};
+  const fit=ransac(votes,a.width,a.height);
+  if(!fit) return null;
+  // Avoid resampling an already straight frame for a fitted turn that
+  // moves even the outermost corner by less than a quarter of a pixel.
+  const radius=Math.hypot(a.width,a.height)/2;
+  const relative=Math.abs(fit.angle)*Math.PI/180*radius<0.25 ? 0 : fit.angle;
+  let angle=normalizeAngle(base+relative-reference);
+  const group=fit.group;
+  // Allow for corner sampling noise at the endpoints, but never apply
+  // more than 10 degrees relative to the reference, even on long chains.
+  if(Math.abs(angle)>autoRotationLimit+0.12) return null;
+  angle=Math.max(-autoRotationLimit,Math.min(autoRotationLimit,angle));
+  const rotation=normalizeAngle(reference+Math.round(angle*100)/100);
+  const {c,s}=trig(rotation-base);
+  const x=median(group.map(m=>m.px-c*m.qx+s*m.qy));
+  const y=median(group.map(m=>m.py-s*m.qx-c*m.qy));
+  if(Math.max(0,a.width-Math.abs(x))*Math.max(0,a.height-Math.abs(y))<0.06*a.width*a.height) return null;
+  const axis=trig(base);
+  return {x:Math.round(axis.c*x-axis.s*y),y:Math.round(axis.s*x+axis.c*y),rotation,count:group.length};
 }
 
+// Positions refer to the unrotated source. Keep its pixels intact and apply
+// the same centre transform for display, picking, matching and final output.
+function trig(degrees) {
+  const rad=degrees*Math.PI/180;
+  const clean=n=>Math.abs(n)<1e-12 ? 0 : n;
+  return {c:clean(Math.cos(rad)),s:clean(Math.sin(rad))};
+}
+function containsFrame(f,x,y) {
+  const {c,s}=trig(f.rotation || 0);
+  const dx=x-f.x-f.width/2, dy=y-f.y-f.height/2;
+  return Math.abs(c*dx+s*dy)<=f.width/2 && Math.abs(c*dy-s*dx)<=f.height/2;
+}
+function paintFrame(ctx,f,outline=false) {
+  ctx.save();
+  ctx.translate(f.x+f.width/2,f.y+f.height/2);
+  if(f.rotation) ctx.rotate(f.rotation*Math.PI/180);
+  if(outline) ctx.strokeRect(-f.width/2,-f.height/2,f.width,f.height);
+  else ctx.drawImage(f.image,-f.width/2,-f.height/2);
+  ctx.restore();
+}
+function frameBox(f,solo=false) {
+  if(!f.rotation && Number.isInteger(f.x) && Number.isInteger(f.y)) return f;
+  const {c,s}=trig(f.rotation || 0);
+  const cx=f.x+f.width/2, cy=f.y+f.height/2;
+  const dx=(Math.abs(c)*f.width+Math.abs(s)*f.height)/2;
+  const dy=(Math.abs(s)*f.width+Math.abs(c)*f.height)/2;
+  // A single tile needs no common pixel grid. Preserve exact quarter-turn
+  // dimensions even when just one of width and height is odd.
+  if(solo && (!s || !c))
+    return {x:cx-dx,y:cy-dy,width:2*dx,height:2*dy,source:f};
+  const x=Math.floor(cx-dx), y=Math.floor(cy-dy);
+  return {x,y,width:Math.ceil(cx+dx)-x,height:Math.ceil(cy+dy)-y,source:f};
+}
 function bounds(frames) {
-  const x=Math.min(...frames.map(f=>f.x)), y=Math.min(...frames.map(f=>f.y));
-  return {x,y,width:Math.max(...frames.map(f=>f.x+f.width))-x,
-              height:Math.max(...frames.map(f=>f.y+f.height))-y};
+  const boxes=frames.map(f=>frameBox(f,frames.length===1));
+  const x=Math.min(...boxes.map(f=>f.x)), y=Math.min(...boxes.map(f=>f.y));
+  return {x,y,width:Math.max(...boxes.map(f=>f.x+f.width))-x,
+              height:Math.max(...boxes.map(f=>f.y+f.height))-y};
 }
 function overlap(a,b) {
   const x=Math.max(a.x,b.x), y=Math.max(a.y,b.y);
@@ -387,13 +539,20 @@ function balance(frames) {
     const c=surface(96,96), ctx=c.getContext('2d',{willReadFrequently:true});
     function sample(frame) {
       ctx.clearRect(0,0,96,96);
-      ctx.drawImage(frame.image,x-frame.x,y-frame.y,width,height,0,0,96,96);
+      if(frame.source) {
+        ctx.save();
+        ctx.scale(96/width,96/height);
+        ctx.translate(-x,-y);
+        paintFrame(ctx,frame.source);
+        ctx.restore();
+      } else ctx.drawImage(frame.image,x-frame.x,y-frame.y,width,height,0,0,96,96);
       return ctx.getImageData(0,0,96,96).data;
     }
     const a=sample(base), b=sample(f);
     gains.push([0,1,2].map(channel=>{
       const diffs=[];
       for(let k=channel;k<a.length;k+=4) {
+        if((base.source || f.source) && (a[k-channel+3]<250 || b[k-channel+3]<250)) continue;
         if(Math.min(a[k],b[k])>16 && Math.max(a[k],b[k])<235)
           diffs.push(Math.log(a[k]/b[k]));
       }
@@ -418,7 +577,7 @@ function neighbour(frames,i) {
 
 // Find a low-disagreement path across the overlap by dynamic programming.
 // A narrow feather at the seam keeps component outlines sharp despite parallax.
-function seam(a,b,w,h,vertical,bias) {
+function seam(a,b,w,h,vertical,bias,rotated) {
   const cols=vertical?w:h, rows=vertical?h:w;
   let prev=new Float32Array(cols), next=new Float32Array(cols);
   const back=new Int8Array(rows*cols), path=new Int32Array(rows);
@@ -429,7 +588,8 @@ function seam(a,b,w,h,vertical,bias) {
       if(col && prev[col-1]+2<prev[best]) best=col-1;
       if(col+1<cols && prev[col+1]+2<prev[best]) best=col+1;
       back[row*cols+col]=best-col;
-      let cost=0;
+      // Avoid routing the seam through empty corners of a rotated tile.
+      let cost=rotated && (a[k+3]<250 || b[k+3]<250) ? 4096 : 0;
       for(let j=k;j<k+3;j++) {
         cost+=Math.abs(a[j]-b[j]);
         if(col) {
@@ -452,8 +612,9 @@ function seam(a,b,w,h,vertical,bias) {
   return path;
 }
 
-function compose(frames,correct,preference=0) {
-  const box=bounds(frames);
+function compose(inputs,correct,preference=0) {
+  const box=bounds(inputs);
+  const frames=inputs.map(f=>frameBox(f,inputs.length===1));
   if(box.width>16384 || box.height>16384 || box.width*box.height>40000000)
     throw Error('Image too large. Move frames closer or use fewer frames (40 MP maximum).');
   const output=surface(box.width,box.height);
@@ -462,7 +623,12 @@ function compose(frames,correct,preference=0) {
   for(const [i,f] of frames.entries()) {
     const x=f.x-box.x, y=f.y-box.y;
     const tile=surface(f.width,f.height), t=tile.getContext('2d',{willReadFrequently:true});
-    t.drawImage(f.image,0,0);
+    if(f.source) {
+      t.save();
+      t.translate(-f.x,-f.y);
+      paintFrame(t,f.source);
+      t.restore();
+    } else t.drawImage(f.image,0,0);
     const pixels=t.getImageData(0,0,f.width,f.height), data=pixels.data;
     if(tables) {
       const [r,g,b]=tables[i];
@@ -478,7 +644,7 @@ function compose(frames,correct,preference=0) {
       const dx=f.x+f.width/2-base.x-base.width/2, dy=f.y+f.height/2-base.y-base.height/2;
       const vertical=Math.abs(dx)/f.width>=Math.abs(dy)/f.height;
       const sign=(vertical?dx:dy)>=0 ? 1 : -1;
-      const path=seam(a,b,w,h,vertical,sign*preference);
+      const path=seam(a,b,w,h,vertical,sign*preference,!!(base.source || f.source));
       const feather=Math.min(24,(vertical?w:h)/5);
       for(let v=0;v<h;v++) for(let u=0;u<w;u++) {
         const d=vertical ? u-path[v] : v-path[u];
@@ -819,6 +985,7 @@ function checkbox(row,label,checked,change,disabled=busy) {
   row.prepend(box);
 }
 function listFrames() {
+  rotationControls();
   const list=$('list');
   list.replaceChildren();
   $('count').textContent=frames.length;
@@ -834,6 +1001,7 @@ function listFrames() {
     const name=pick.querySelector('span'), detail=document.createElement('small');
     name.textContent=f.name;
     detail.textContent=f.unmatched?'Check alignment':f.manual?'Manual position':i===0?'Reference':f.matches+' matches';
+    if(f.rotation) detail.textContent=f.rotation+'° · '+detail.textContent;
     detail.classList.toggle('warn',!!f.unmatched);
     name.append(detail);
     pick.disabled=remove.disabled=busy;
@@ -903,28 +1071,51 @@ function listSnapshots(list) {
 
 function position(i) {
   const f=frames[i];
-  f.manual=f.unmatched=false;
-  f.x=f.y=0;
-  if(!i) return;
+  const placed=Number.isFinite(f.x) && Number.isFinite(f.y);
+  if(!placed) f.x=f.y=0;
+  if(!i) {
+    f.manual=!!f.manual;
+    f.unmatched=false;
+    return;
+  }
   let best=null, base;
   // Prefer the last capture. Search earlier frames as well when starting a new row.
   for(let j=i-1;j>=0;j--) {
-    const candidate=match(frames[j],f);
+    const candidate=match(frames[j],f,frames[0].rotation);
     if(candidate && (!best || candidate.count>best.count)) {
       best=candidate; base=frames[j];
       if(best.count>=12) break;
     }
   }
   if(best) {
-    f.x=base.x+best.x; f.y=base.y+best.y; f.matches=best.count;
+    f.manual=f.unmatched=false;
+    f.x=base.x+best.x; f.y=base.y+best.y; f.rotation=best.rotation; f.matches=best.count;
   } else {
+    // Keep an existing placement if re-alignment fails. Only new images
+    // need a provisional spot to the right of the mosaic.
+    f.manual=!!f.manual;
+    f.matches=0;
+    f.unmatched=true;
+    if(placed) return;
     const box=bounds(frames.slice(0,i));
-    f.x=box.x+box.width; f.y=box.y; f.unmatched=true;
+    const tile=frameBox(f);
+    f.x=box.x+box.width-tile.x; f.y=box.y-tile.y;
   }
 }
 function checkSize(width,height) {
   if(!width || !height || width*height>20000000 || Math.max(width,height)>16384)
     throw Error('Unsupported frame dimensions');
+}
+// Use the same canvas source for imports, reloaded projects and live captures.
+// Some renderers sample rotated bitmap edges differently from canvas edges.
+async function decodeImage(file) {
+  const bitmap=await createImageBitmap(file);
+  try {
+    checkSize(bitmap.width,bitmap.height);
+    const canvas=surface(bitmap.width,bitmap.height);
+    canvas.getContext('2d').drawImage(bitmap,0,0);
+    return canvas;
+  } finally {bitmap.close?.();}
 }
 function prepareFrame(original,name,k) {
   const {width,height}=original;
@@ -939,6 +1130,7 @@ function thumbnail(image) {
 }
 function addImage(image,name) {
   const frame=prepareFrame(image,name,lensStrength);
+  frame.rotation=0;
   frames.push(frame);
   position(frames.length-1);
   selectOnly(frame);
@@ -989,8 +1181,7 @@ async function process(items,mode) {
       if(mode==='file') {
         if(!/\.(png|jpe?g|bmp|webp)$/i.test(item.name) && !/^image\/(png|jpeg|bmp|webp)$/.test(item.type))
           throw Error('Unsupported image');
-        const bitmap=await createImageBitmap(item);
-        try {addImage(bitmap,item.name);} catch(e) {bitmap.close();throw e;}
+        addImage(await decodeImage(item),item.name);
       }
     } catch(e) {failed++; console.warn(e);}
   }
@@ -1068,8 +1259,11 @@ $('saveProject').onclick=async()=>{
     const header={type:projectType,version:1,selected:frames.indexOf(selected),
       selection:frames.flatMap((f,i)=>selection.has(f)?[i]:[]),
       settings:{...captureSettings(),balance:$('balance').checked,seam:+$('seam').value},
-      frames:frames.map(({original,x,y,manual,unmatched,matches=0})=>
-        ({source:ids.get(original),x,y,manual,unmatched,matches}))};
+      // Version 1 readers require integer x/y and ignore optional transform fields.
+      frames:frames.map(({original,x,y,rotation,manual,unmatched,matches=0})=>({
+        source:ids.get(original),x:Math.round(x),y:Math.round(y),manual,unmatched,matches,
+        rotation:rotation || undefined,offsetX:x-Math.round(x) || undefined,offsetY:y-Math.round(y) || undefined
+      }))};
     // Build the JSON in parts to avoid a second copy of all encoded images.
     const parts=[new Blob([JSON.stringify(header).slice(0,-1),',"images":['])];
     let bytes=parts[0].size+2, pixels=0;
@@ -1112,9 +1306,11 @@ function validateProject(project) {
      project.selection.some(i=>!integer(i) || i<0 || i>=items.length) ||
      (project.selection.length && !project.selection.includes(index)))
     throw Error('Invalid frame selection.');
+  const optional=(n,limit)=>n===undefined || (Number.isFinite(n) && Math.abs(n)<=limit);
   const used=new Set();
   for(const [i,f] of items.entries()) {
     if(!integer(f?.source) || f.source<0 || f.source>=images.length || used.has(f.source) ||
+       !optional(f.rotation,180) || !optional(f.offsetX,0.5) || !optional(f.offsetY,0.5) ||
        !integer(f.x) || !integer(f.y) || typeof f.manual!=='boolean' || typeof f.unmatched!=='boolean' ||
        !integer(f.matches) || f.matches<0) throw Error('Invalid frame '+(i+1)+'.');
     used.add(f.source);
@@ -1139,7 +1335,7 @@ function decodePNG(png) {
     throw Error('Incomplete PNG image in project.');
   const bytes=new Uint8Array(data.length);
   for(let i=0;i<data.length;i++) bytes[i]=data.charCodeAt(i);
-  return createImageBitmap(new Blob([bytes],{type:'image/png'}));
+  return decodeImage(new Blob([bytes],{type:'image/png'}));
 }
 async function loadProject(file) {
   if(busy || lensDialog.open || !file) return;
@@ -1158,9 +1354,9 @@ async function loadProject(file) {
       image.png=null;
       if(image.tone) nextSnapshots.push(makeSnapshot(original,image.name,image.tone));
     }
-    for(const {source,x,y,manual,unmatched,matches} of project.frames) {
+    for(const {source,x,y,rotation=0,offsetX=0,offsetY=0,manual,unmatched,matches} of project.frames) {
       const frame=prepareFrame(originals[source],project.images[source].name,project.settings.lensStrength);
-      nextFrames.push(Object.assign(frame,{x,y,manual,unmatched,matches}));
+      nextFrames.push(Object.assign(frame,{x:x+offsetX,y:y+offsetY,rotation,manual,unmatched,matches}));
     }
     if(frames.length || snapshots.length)
       cancelled=!confirm('Replace the current frames, snapshots and settings? Unsaved edits will be lost.');
@@ -1168,7 +1364,7 @@ async function loadProject(file) {
     failure=e instanceof SyntaxError ? 'Invalid JSON file.' : e.message || 'Invalid project.';
   }
   if(failure || cancelled) {
-    for(const original of originals) original.close();
+    for(const original of originals) original.width=0;
     projectBusy(false);
     return projectStatus(failure || 'Load cancelled.',!cancelled);
   }
@@ -1212,7 +1408,7 @@ function showStitch(on) {
   preview.hidden=$('stitchTools').hidden=$('settings').hidden=$('align').hidden=!on;
   stage.className=on?'pan':'';
   $('adjust').setAttribute('aria-pressed',false);
-  $('hint').textContent='Check frames, then use Adjust to move them together. Drag to pan or scroll to zoom.';
+  $('hint').textContent='Check frames and use Adjust to move or rotate them together. Drag to pan or scroll to zoom.';
   listFrames();
   dimensions();
   updateLive();
@@ -1235,7 +1431,7 @@ function rebuild() {
   try {
     composite=compose(frames,$('balance').checked,Number($('seam').value));
     const missed=frames.find(f=>f.unmatched);
-    if(missed) message('No reliable match for '+missed.name+'. Placed beside the others. Select it and use Adjust.',true);
+    if(missed) message('No reliable match for '+missed.name+' within ±10°. Select it and use Adjust.',true);
     else message();
   } catch(e) {message(e.message || 'Unable to build this image. Try fewer frames.',true);}
   $('save').disabled=!composite || busy;
@@ -1262,14 +1458,15 @@ function draw() {
   ctx.imageSmoothingEnabled=zoom<2;
   if(!adjusting && composite) ctx.drawImage(composite,box.x,box.y);
   else {
-    for(const f of frames) if(!selection.has(f)) ctx.drawImage(f.image,f.x,f.y);
+    for(const f of frames) if(!selection.has(f)) paintFrame(ctx,f);
     ctx.globalAlpha=adjusting ? 0.62 : 1;
-    for(const f of frames) if(selection.has(f)) ctx.drawImage(f.image,f.x,f.y);
+    for(const f of frames) if(selection.has(f)) paintFrame(ctx,f);
     ctx.globalAlpha=1;
-    ctx.strokeStyle='#70e1c0';
-    ctx.lineWidth=2/zoom;
-    for(const f of selection) ctx.strokeRect(f.x,f.y,f.width,f.height);
   }
+  // Selection belongs to the view, including the blended preview, never the PNG.
+  ctx.strokeStyle='#70e1c0';
+  ctx.lineWidth=2/zoom;
+  for(const f of selection) paintFrame(ctx,f,true);
 }
 function zoomBy(factor,x=stage.clientWidth/2,y=stage.clientHeight/2) {
   if(!stitching || drag) return;
@@ -1290,20 +1487,81 @@ stage.addEventListener('wheel',event=>{
 },{passive:false});
 new ResizeObserver(draw).observe(stage);
 
+const angle=$('angle'), turn=$('turn');
+function rotationControls() {
+  $('rotationTools').hidden=!adjusting;
+  const disabled=busy || !selection.size;
+  for(const id of ['turn','angle','left90','right90','lessAngle','moreAngle','zeroAngle'])
+    $(id).disabled=disabled;
+  const value=selected?.rotation || 0;
+  turn.value=value;
+  if(document.activeElement!==angle) angle.value=selection.size ? value : '';
+  $('angleTitle').textContent=selection.size>1 ? 'Group · frame '+(frames.indexOf(selected)+1) : 'Rotation';
+  $('angleTitle').title=selection.size ? 'Angle of '+selected.name+' in degrees' : 'Select a frame';
+}
+function normalizeAngle(value) {
+  const rounded=Math.round(value*1e8)/1e8;
+  return rounded>180 ? rounded-360 : rounded< -180 ? rounded+360 : rounded;
+}
+function rotateSelection(delta) {
+  if(!adjusting || busy || drag || !selection.size || !Number.isFinite(delta) || !delta) return;
+  const {c,s}=trig(delta);
+  // A centroid stays fixed under repeated turns, even for an asymmetric group.
+  let cx=0, cy=0;
+  for(const f of selection) {
+    cx+=f.x+f.width/2; cy+=f.y+f.height/2;
+  }
+  cx/=selection.size; cy/=selection.size;
+  const snap=n=>Math.abs(n-Math.round(n))<1e-8 ? Math.round(n) : n;
+  for(const f of selection) {
+    if(selection.size>1) {
+      const dx=f.x+f.width/2-cx, dy=f.y+f.height/2-cy;
+      f.x=snap(cx+c*dx-s*dy-f.width/2);
+      f.y=snap(cy+s*dx+c*dy-f.height/2);
+    }
+    f.rotation=normalizeAngle((f.rotation || 0)+delta);
+    f.manual=true;
+    f.unmatched=false;
+  }
+  rotationControls();
+  composite=null;
+  $('save').disabled=true;
+  clearTimeout(timer);
+  dimensions();
+  draw();
+  timer=setTimeout(()=>{listFrames();rebuild();},220);
+}
+function setAngle(value) {
+  if(value==='' || !Number.isFinite(+value) || Math.abs(+value)>180) return rotationControls();
+  rotateSelection(+value-(selected?.rotation || 0));
+}
+turn.oninput=()=>setAngle(turn.value);
+angle.onchange=()=>setAngle(angle.value);
+angle.onkeydown=e=>{
+  if(e.key==='Enter') {e.preventDefault();angle.blur();stage.focus({preventScroll:true});}
+  if(e.key==='Escape') {angle.value=selected?.rotation || 0;angle.blur();}
+};
+$('left90').onclick=()=>rotateSelection(-90);
+$('right90').onclick=()=>rotateSelection(90);
+$('lessAngle').onclick=()=>rotateSelection(-0.1);
+$('moreAngle').onclick=()=>rotateSelection(0.1);
+$('zeroAngle').onclick=()=>setAngle(0);
+
 $('adjust').onclick=()=>{
   adjusting=!adjusting;
+  rotationControls();
   $('adjust').setAttribute('aria-pressed',adjusting);
   stage.className=adjusting?'adjust':'pan';
   $('hint').textContent=adjusting ?
-    'Drag outlined frames together. Shift-click to toggle a frame. Arrow keys move 1 px, Shift moves 10 px.' :
-    'Check frames, then use Adjust to move them together. Drag to pan or scroll to zoom.';
+    'Drag outlined frames or use the arrow keys. The angle follows the active frame. Selected frames turn together.' :
+    'Check frames and use Adjust to move or rotate them together. Drag to pan or scroll to zoom.';
   stage.focus({preventScroll:true});
   draw();
 };
 function move(x,y) {
   fitted=false;
   // Apply the same integer translation to every member, even at fractional zoom.
-  const dx=Math.round(x)-selected.x, dy=Math.round(y)-selected.y;
+  const dx=Math.round(x-selected.x), dy=Math.round(y-selected.y);
   if(!dx && !dy) return;
   for(const f of selection) {
     f.x+=dx; f.y+=dy;
@@ -1314,7 +1572,7 @@ function move(x,y) {
   clearTimeout(timer);
   dimensions();
   draw();
-  message((selection.size>1?selection.size+' frames':selected.name)+'   ·   X '+selected.x+' px   ·   Y '+selected.y+' px');
+  message((selection.size>1?selection.size+' frames':selected.name)+'   ·   X '+Math.round(selected.x)+' px   ·   Y '+Math.round(selected.y)+' px');
 }
 stage.onpointerdown=event=>{
   if(!stitching || busy || drag || event.button!==0) return;
@@ -1322,7 +1580,7 @@ stage.onpointerdown=event=>{
   if(adjusting && !event.altKey) {
     const rect=stage.getBoundingClientRect();
     const x=(event.clientX-rect.left-panX)/zoom, y=(event.clientY-rect.top-panY)/zoom;
-    const hits=frames.filter(f=>x>=f.x && y>=f.y && x<f.x+f.width && y<f.y+f.height);
+    const hits=frames.filter(f=>containsFrame(f,x,y));
     const top=hits[hits.length-1];
     if(top && (event.shiftKey || event.metaKey || event.ctrlKey)) return choose(top,true);
     if(top && !hits.some(f=>selection.has(f))) choose(top);
