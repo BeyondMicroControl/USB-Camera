@@ -249,7 +249,8 @@
       </div>
       <div class="row" style="justify-content:space-between">
         <button id="align" class="small" title="Align positions and correct up to 10° relative to the first frame" hidden>Auto-align ±10°</button>
-        <button id="clear" class="plain small" disabled>Clear all</button>
+        <div class="row"><button id="removeSelected" class="plain small" disabled>Remove</button>
+        <button id="clear" class="plain small" disabled>Clear all</button></div>
       </div>
       <div class="project">
         <button id="loadProject" class="small" title="Open a stitching project from JSON"><svg><use href="#folder"/></svg>Load project</button>
@@ -1088,6 +1089,7 @@ function listFrames() {
   }
   if(snapshots.length) listSnapshots(list);
   $('exportFrames').disabled=busy || !(selection.size || checkedPhotos.size);
+  $('removeSelected').disabled=busy || !selection.size;
   $('saveProject').disabled=$('clear').disabled=busy || !(frames.length || snapshots.length);
   $('open').disabled=$('stitchTab').disabled=!frames.length || busy;
   $('loadProject').disabled=busy;
@@ -1224,6 +1226,22 @@ function removeFrame(index) {
   }
   showStitch(stitching && !!frames.length);
 }
+$('removeSelected').onclick=()=>{
+  if(busy || !selection.size) return;
+  const first=frames.findIndex(f=>selection.has(f));
+  const removed=frames.filter(f=>selection.has(f));
+  for(let i=frames.length-1;i>=0;i--)
+    if(selection.has(frames[i])) frames.splice(i,1);
+  for(const image of new Set(removed.map(f=>f.original)))
+    if(!frames.some(f=>f.original===image) && !snapshots.some(p=>p.original===image))
+      image.close?.();
+  selectOnly(frames[Math.min(first,frames.length-1)]);
+  if(frames.length) {
+    frames[0].unmatched=false;
+    for(let i=1;i<frames.length;i++) frames[i].manual=true;
+  }
+  showStitch(stitching && !!frames.length);
+};
 function clearProject() {
   for(const image of new Set([...frames,...snapshots].map(f=>f.original))) image.close?.();
   frames.length=snapshots.length=0;
