@@ -67,6 +67,18 @@
   .warn {color:#ffd291!important}
   .foot {display:grid;gap:12px;padding:16px;border-top:1px solid var(--line)}
   .foot p, label {color:var(--mute);font-size:13px}
+  #list h2 {font-size:14px;padding:12px 8px 4px;color:var(--mute)}
+  .snapshot {gap:3px}
+  .item input {width:16px;height:16px;flex:none;cursor:pointer;margin:0 4px}
+  .item .frame {gap:6px}
+  .item canvas {width:54px;height:42px}
+  .snapshot .small {padding:4px 6px}
+  #addSelected {width:100%;margin-top:6px}
+  .snapshot .frame {padding-left:0;gap:6px}
+  .snapshot canvas {max-width:52px}
+  .project {display:flex;gap:8px}
+  .project button {flex:1;padding-inline:5px;gap:5px}
+  #projectStatus {overflow-wrap:anywhere}
   label {display:flex;align-items:center;gap:6px;cursor:pointer}
   input {accent-color:var(--mint)}
   #message {padding:10px 18px;font-size:13px;color:#c6d0dc;border-top:1px solid var(--line);background:#15181c}
@@ -161,7 +173,7 @@
       </div>
       <canvas id="corrected" hidden></canvas>
       <canvas id="preview" hidden></canvas>
-      <div id="drop" hidden>Drop images to add frames</div>
+      <div id="drop" hidden>Drop images or one JSON project</div>
     </div>
     <div id="voiceStatus" role="status" hidden></div>
     <div id="message" role="status" hidden></div>
@@ -192,7 +204,7 @@
         <button id="minus" class="small" aria-label="Zoom out">−</button><output id="zoom"></output>
         <button id="plusZoom" class="small" aria-label="Zoom in">+</button>
         <button id="fit" class="small">Fit</button>
-        <button id="adjust" class="small" aria-pressed="false"><svg><use href="#move"/></svg>Adjust</button>
+        <button id="adjust" class="small" aria-pressed="false"><svg><use href="#move"/></svg><span id="adjustLabel">Adjust</span></button>
       </div>
       <button id="save" class="primary"><svg><use href="#download"/></svg>Save PNG</button>
     </div>
@@ -212,12 +224,18 @@
       <div id="settings" hidden>
         <label><input id="balance" type="checkbox" checked> Balance lighting</label>
         <label style="margin-top:10px">Join <select id="seam" aria-label="Seam preference"><option value="0">Automatic</option><option value="1">Prefer earlier frame</option><option value="-1">Prefer later frame</option></select></label>
-        <p style="margin-top:10px" id="hint">Drag to pan. Scroll to zoom. Select a frame and use Adjust to move it.</p>
+        <p style="margin-top:10px" id="hint">Check frames, then use Adjust to move them together. Drag to pan or scroll to zoom.</p>
       </div>
       <div class="row" style="justify-content:space-between">
         <button id="align" class="small" hidden>Auto-align</button>
         <button id="clear" class="plain small" disabled>Clear all</button>
       </div>
+      <div class="project">
+        <button id="loadProject" class="small" title="Open a stitching project from JSON"><svg><use href="#folder"/></svg>Load project</button>
+        <button id="saveProject" class="small" title="Save all frames, positions and settings as JSON" disabled><svg><use href="#download"/></svg>Save project</button>
+        <input type="file" id="projectFile" accept=".json,application/json" hidden>
+      </div>
+      <p id="projectStatus" role="status" hidden></p>
     </div>
   </aside>
 </main>
@@ -477,7 +495,9 @@ function compose(frames,correct,preference=0) {
 
 const $=id=>document.getElementById(id);
 const video=$('cam'), stage=$('stage'), preview=$('preview');
-const frames=[];
+const frames=[], snapshots=[];
+const selection=new Set(), checkedPhotos=new Set();
+let cameraReady=false;
 let selected, composite, stitching=false, adjusting=false, busy=false;
 let zoom=1, panX=0, panY=0, fitted=true, drag=null, timer, cameraRequest=0;
 const corrected=$('corrected'), lensDialog=$('lensDialog'), curvature=$('curvature');
@@ -491,9 +511,12 @@ function message(text='',warning=false) {
 // Preview and export share the same settings. Leave the frames and the composite
 // untouched so changing a slider never affects alignment or applies a filter twice.
 const brightness=$('brightness'), contrast=$('contrast');
-function toneFilter() {
-  if(+brightness.value===100 && +contrast.value===100) return 'none';
-  return 'brightness('+brightness.value+'%) contrast('+contrast.value+'%)';
+function captureSettings() {
+  return {lensStrength,brightness:+brightness.value,contrast:+contrast.value};
+}
+function toneFilter(tone=captureSettings()) {
+  if(tone.brightness===100 && tone.contrast===100) return 'none';
+  return 'brightness('+tone.brightness+'%) contrast('+tone.contrast+'%)';
 }
 function updateTone() {
   for(const slider of [brightness,contrast]) {
@@ -512,8 +535,8 @@ $('resetTone').onclick=()=>{
 };
 updateTone();
 
-function adjustedImage(source) {
-  const filter=toneFilter();
+function adjustedImage(source,tone=captureSettings()) {
+  const filter=toneFilter(tone);
   if(filter==='none') return source;
   const {width,height}=source;
   const result=surface(width,height), ctx=result.getContext('2d');
@@ -526,7 +549,7 @@ function adjustedImage(source) {
   }
   // Canvas filters are unavailable in some browsers. Process small strips
   // to bound the extra memory needed for a large mosaic and preserve alpha.
-  const gain=+brightness.value/100, slope=+contrast.value/100;
+  const gain=tone.brightness/100, slope=tone.contrast/100;
   const table=Uint8ClampedArray.from({length:256},(_,v)=>
     (Math.min(255,v*gain)-127.5)*slope+127.5);
   const original=source.getContext('2d');
@@ -542,18 +565,21 @@ function adjustedImage(source) {
   }
   return result;
 }
-function download(source,name) {
+function downloadBlob(blob,name) {
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(blob);
+  link.download=name;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+}
+function download(source,name,tone) {
   if(!source) return;
   let canvas;
-  try {canvas=adjustedImage(source);}
+  try {canvas=adjustedImage(source,tone);}
   catch {return message('Cannot apply adjustments. Reset the sliders or try fewer frames.',true);}
   canvas.toBlob(blob=>{
     if(!blob) return message('PNG export failed. Try a smaller set of frames.',true);
-    const link=document.createElement('a');
-    link.href=URL.createObjectURL(blob);
-    link.download=name;
-    link.click();
-    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+    downloadBlob(blob,name);
   },'image/png');
 }
 
@@ -597,7 +623,7 @@ const liveBuffer=surface(1,1);
 let livePixels;
 function updateLive() {
   clearTimeout(liveTimer);
-  const active=!stitching && !$('snap').disabled && !!lensStrength && video.videoWidth>0;
+  const active=!stitching && cameraReady && !!lensStrength && video.videoWidth>0;
   corrected.hidden=!active;
   if(!active) return;
   const scale=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));
@@ -627,7 +653,7 @@ function previewLens() {
   ctx.putImageData(result,0,0);
 }
 $('lens').onclick=()=>{
-  const source=!stitching && !$('snap').disabled ? capture() : selected?.original;
+  const source=!stitching && cameraReady ? capture() : selected?.original;
   if(!source) return message('Start the camera or import an image to calibrate the lens.');
   const sample=$('sample'), scale=Math.min(1,1200/Math.max(source.width,source.height));
   sample.width=Math.max(1,Math.round(source.width*scale));
@@ -674,20 +700,36 @@ $('applyLens').onclick=async()=>{
   showStitch(stitching);
 };
 
-// A plain snapshot never enters the stitch queue.
+// Keep a standalone capture in the project without changing the stitch queue.
 function capture() {
   const canvas=surface(video.videoWidth,video.videoHeight);
   canvas.getContext('2d').drawImage(video,0,0);
   return canvas;
 }
+function downloadSnapshot(photo) {
+  try {
+    // A reloaded original can be an ImageBitmap. Export through a canvas.
+    const {original,tone}=photo;
+    const source=surface(original.width,original.height);
+    source.getContext('2d').drawImage(original,0,0);
+    download(rectify(source,tone.lensStrength),'snapshot.png',tone);
+  } catch {message('Could not export this snapshot.',true);}
+}
 $('snap').onclick=()=>{
-  try {download(rectify(capture(),lensStrength),'snapshot.png');}
-  catch {message('Could not correct this snapshot. Try resetting the lens.',true);}
+  if(busy || !cameraReady) return;
+  try {
+    const photo=makeSnapshot(capture(),'Photo '+(snapshots.length+1),captureSettings());
+    snapshots.push(photo);
+    listFrames();
+    $('list').scrollTop=$('list').scrollHeight;
+    downloadSnapshot(photo);
+  } catch {message('Could not capture this snapshot.',true);}
 };
 function cameraState(ready,title,info) {
   $('status').textContent=ready?'Camera live':'Camera off';
   $('dot').classList.toggle('live',ready);
-  $('snap').disabled=!ready;
+  cameraReady=ready;
+  $('snap').disabled=!ready || busy;
   $('add').disabled=!ready || busy;
   $('offline').hidden=stitching || ready;
   $('stop').hidden=!ready;
@@ -746,40 +788,117 @@ window.addEventListener('pagehide',stopCamera);
 
 function dimensions() {
   const box=stitching ? bounds(frames) : {width:video.videoWidth,height:video.videoHeight};
-  $('size').textContent=stitching || !$('snap').disabled ? box.width+' × '+box.height+' px' : '';
+  $('size').textContent=stitching || cameraReady ? box.width+' × '+box.height+' px' : '';
+}
+function selectOnly(frame) {
+  selection.clear();
+  if(frame) selection.add(frame);
+  selected=frame;
+}
+function choose(frame,toggle=false,range=false) {
+  if(range && selected) {
+    const a=frames.indexOf(selected), b=frames.indexOf(frame);
+    if(!toggle) selection.clear();
+    for(let i=Math.min(a,b);i<=Math.max(a,b);i++) selection.add(frames[i]);
+  } else if(toggle) {
+    if(selection.has(frame)) selection.delete(frame);
+    else selection.add(frame);
+    selected=selection.has(frame) ? frame : selection.values().next().value || frame;
+  } else selectOnly(frame);
+  if(!stitching && selection.size) showStitch(true);
+  else {listFrames();draw();}
+  stage.focus({preventScroll:true});
+}
+function checkbox(row,label,checked,change,disabled=busy) {
+  const box=document.createElement('input');
+  box.type='checkbox';
+  box.setAttribute('aria-label',label);
+  box.checked=checked;
+  box.disabled=disabled;
+  box.onchange=change;
+  row.prepend(box);
 }
 function listFrames() {
   const list=$('list');
   list.replaceChildren();
   $('count').textContent=frames.length;
-  if(!frames.length) list.innerHTML='<div id="empty"><svg><use href="#layers"/></svg><strong>No frames yet</strong>Use Add frame or drop photos here to begin.</div>';
+  $('adjustLabel').textContent=selection.size>1 ? 'Adjust ('+selection.size+')' : 'Adjust';
+  if(!frames.length && !snapshots.length) list.innerHTML='<div id="empty"><svg><use href="#layers"/></svg><strong>No frames yet</strong>Use Add frame or drop photos here to begin.</div>';
   for(const [i,f] of frames.entries()) {
     const row=document.createElement('div');
-    row.className='item'+(selected===f?' active':'');
+    row.className='item'+(selection.has(f)?' active':'');
     row.innerHTML='<button class="frame plain"><span></span></button><button class="plain small" aria-label="Remove frame '+(i+1)+'">✕</button>';
     const [pick,remove]=row.querySelectorAll('button');
     pick.prepend(f.thumb);
     pick.title=f.name;
     const name=pick.querySelector('span'), detail=document.createElement('small');
     name.textContent=f.name;
-    detail.textContent=f.unmatched?'Check alignment':i===0?'Reference':f.manual?'Manual position':f.matches+' matches';
+    detail.textContent=f.unmatched?'Check alignment':f.manual?'Manual position':i===0?'Reference':f.matches+' matches';
     detail.classList.toggle('warn',!!f.unmatched);
     name.append(detail);
     pick.disabled=remove.disabled=busy;
-    pick.onclick=()=>{
-      selected=f;
-      if(!stitching) showStitch(true);
-      else {listFrames(); draw();}
-      stage.focus({preventScroll:true});
-    };
+    checkbox(row,'Select frame '+(i+1),selection.has(f),()=>choose(f,true));
+    pick.onclick=e=>choose(f,e.metaKey || e.ctrlKey,e.shiftKey);
     remove.onclick=()=>removeFrame(i);
     list.append(row);
   }
-  $('open').disabled=$('stitchTab').disabled=$('clear').disabled=!frames.length || busy;
-  $('align').disabled=$('adjust').disabled=frames.length<2 || busy;
+  if(snapshots.length) listSnapshots(list);
+  $('saveProject').disabled=$('clear').disabled=busy || !(frames.length || snapshots.length);
+  $('open').disabled=$('stitchTab').disabled=!frames.length || busy;
+  $('loadProject').disabled=busy;
+  $('align').disabled=frames.length<2 || busy;
+  $('adjust').disabled=!frames.length || busy;
   $('lens').disabled=$('import').disabled=$('seam').disabled=$('balance').disabled=$('captureTab').disabled=busy;
-  $('add').disabled=busy || $('snap').disabled;
+  $('snap').disabled=$('add').disabled=busy || !cameraReady;
   $('save').disabled=busy || !composite;
+}
+
+function makeSnapshot(original,name,tone) {
+  checkSize(original.width,original.height);
+  return {original,name,tone,thumb:thumbnail(original)};
+}
+function listSnapshots(list) {
+  const title=document.createElement('h2');
+  title.textContent='Snapshots · '+snapshots.length;
+  list.append(title);
+  for(const [i,photo] of snapshots.entries()) {
+    const row=document.createElement('div');
+    row.className='item snapshot';
+    row.innerHTML='<button class="frame plain"><span></span></button><button class="small">Add</button><button class="plain small">✕</button>';
+    const [save,add,remove]=row.querySelectorAll('button');
+    save.prepend(photo.thumb);
+    save.querySelector('span').textContent=photo.name;
+    const detail=document.createElement('small');
+    detail.textContent='Save PNG';
+    save.querySelector('span').append(detail);
+    save.onclick=()=>downloadSnapshot(photo);
+    save.disabled=remove.disabled=busy;
+    add.disabled=busy || frames.some(f=>f.original===photo.original);
+    checkbox(row,'Select '+photo.name,checkedPhotos.has(photo),()=>{
+      if(checkedPhotos.has(photo)) checkedPhotos.delete(photo);
+      else checkedPhotos.add(photo);
+      listFrames();
+    },add.disabled);
+    add.title='Add '+photo.name+' to the stitch';
+    add.onclick=()=>process([photo],'snapshot');
+    remove.setAttribute('aria-label','Remove '+photo.name+' from snapshots');
+    remove.onclick=()=>{
+      checkedPhotos.delete(photo);
+      snapshots.splice(i,1);
+      if(!frames.some(f=>f.original===photo.original)) photo.original.close?.();
+      listFrames();
+    };
+    list.append(row);
+  }
+  if(checkedPhotos.size) {
+    const button=document.createElement('button');
+    button.id='addSelected';
+    button.className='small';
+    button.textContent='Add selected snapshots ('+checkedPhotos.size+')';
+    button.disabled=busy;
+    button.onclick=()=>process(snapshots.filter(p=>checkedPhotos.has(p)),'snapshot');
+    list.append(button);
+  }
 }
 
 function position(i) {
@@ -803,36 +922,49 @@ function position(i) {
     f.x=box.x+box.width; f.y=box.y; f.unmatched=true;
   }
 }
-function prepareFrame(original,name,k) {
-  const {width,height}=original;
+function checkSize(width,height) {
   if(!width || !height || width*height>20000000 || Math.max(width,height)>16384)
     throw Error('Unsupported frame dimensions');
+}
+function prepareFrame(original,name,k) {
+  const {width,height}=original;
+  checkSize(width,height);
   const image=rectify(original,k);
-  const thumb=surface(144,Math.max(1,Math.min(180,Math.round(height*144/width))));
+  return {original,image,width,height,thumb:thumbnail(image),name,points:features(image)};
+}
+function thumbnail(image) {
+  const thumb=surface(144,Math.max(1,Math.min(180,Math.round(image.height*144/image.width))));
   thumb.getContext('2d').drawImage(image,0,0,thumb.width,thumb.height);
-  return {original,image,width,height,thumb,name,points:features(image)};
+  return thumb;
 }
 function addImage(image,name) {
   const frame=prepareFrame(image,name,lensStrength);
   frames.push(frame);
   position(frames.length-1);
-  selected=frame;
+  selectOnly(frame);
 }
 function removeFrame(index) {
   const [removed]=frames.splice(index,1);
-  removed.original.close?.();
-  if(selected===removed) selected=frames[Math.min(index,frames.length-1)];
+  if(!snapshots.some(p=>p.original===removed.original)) removed.original.close?.();
+  selection.delete(removed);
+  if(!selection.size) selectOnly(frames[Math.min(index,frames.length-1)]);
+  else if(selected===removed) selected=selection.values().next().value;
   if(frames.length) {
     frames[0].unmatched=false;
     for(let i=1;i<frames.length;i++) frames[i].manual=true;
   }
   showStitch(stitching && !!frames.length);
 }
+function clearProject() {
+  for(const image of new Set([...frames,...snapshots].map(f=>f.original))) image.close?.();
+  frames.length=snapshots.length=0;
+  selectOnly(null);
+  checkedPhotos.clear();
+  projectStatus('');
+}
 $('clear').onclick=()=>{
-  if(!confirm('Remove all frames from this session?')) return;
-  for(const f of frames) f.original.close?.();
-  frames.length=0;
-  selected=null;
+  if(!confirm('Remove all frames and snapshots from this session?')) return;
+  clearProject();
   showStitch(false);
 };
 const pause=()=>new Promise(resolve=>setTimeout(resolve,25));
@@ -842,12 +974,17 @@ async function process(items,mode) {
   clearTimeout(timer);
   drag=null;
   listFrames();
+  const start=frames.length;
   let failed=0;
   for(const [i,item] of items.entries()) {
     message('Aligning frame '+(i+1)+' of '+items.length+'…');
     await pause();
     try {
       if(mode==='align') position(i);
+      if(mode==='snapshot') {
+        addImage(item.original,item.name);
+        checkedPhotos.delete(item);
+      }
       if(mode==='camera') addImage(item,'Snapshot '+(frames.length+1));
       if(mode==='file') {
         if(!/\.(png|jpe?g|bmp|webp)$/i.test(item.name) && !/^image\/(png|jpeg|bmp|webp)$/.test(item.type))
@@ -858,8 +995,12 @@ async function process(items,mode) {
     } catch(e) {failed++; console.warn(e);}
   }
   busy=false;
+  if(mode==='snapshot') for(const f of frames.slice(start)) selection.add(f);
   showStitch(mode!=='camera' && !!frames.length);
-  $('list').scrollTop=$('list').scrollHeight;
+  if(mode==='snapshot' && frames.length>start) {
+    $('list').querySelector('.active')?.scrollIntoView({block:'nearest'});
+    $('adjust').click();
+  } else $('list').scrollTop=$('list').scrollHeight;
   if(failed) message(failed+' frame(s) could not be processed. Use PNG, JPEG, BMP or WebP up to 20 MP each.',true);
 }
 $('add').onclick=()=>process([capture()],'camera');
@@ -874,8 +1015,187 @@ window.addEventListener('dragleave',event=>{if(!event.relatedTarget) $('drop').h
 window.addEventListener('drop',event=>{
   event.preventDefault();
   $('drop').hidden=true;
-  process([...event.dataTransfer.files],'file');
+  const files=[...event.dataTransfer.files];
+  if(files.some(file=>/\.json$/i.test(file.name) || file.type==='application/json')) {
+    if(files.length===1) loadProject(files[0]);
+    else projectStatus('Drop one project at a time, without other files.',true);
+  } else process(files,'file');
 });
+
+// Store uncorrected pixels and placement, never a flattened preview. Thumbnails,
+// features and corrected images are derived again without running position().
+const projectType='USB-Camera/Stitch', maxProjectBytes=256*1024*1024;
+let statusTimer;
+function projectStatus(text,warning=false) {
+  const status=$('projectStatus');
+  clearTimeout(statusTimer);
+  status.hidden=!text;
+  status.textContent=text;
+  status.classList.toggle('warn',warning);
+  if(text && !busy) statusTimer=setTimeout(()=>projectStatus(''),8000);
+}
+function projectBusy(on) {
+  busy=on;
+  drag=null;
+  brightness.disabled=contrast.disabled=on;
+  updateTone();
+  if(on) $('resetTone').disabled=true;
+  listFrames();
+}
+function framePNG(original) {
+  const canvas=surface(original.width,original.height);
+  try {
+    canvas.getContext('2d').drawImage(original,0,0);
+    const png=canvas.toDataURL('image/png');
+    if(!png.startsWith('data:image/png;base64,')) throw Error('Could not encode frame.');
+    return png;
+  } finally {canvas.width=0;}
+}
+function checkProjectSize(bytes,pixels) {
+  if(bytes>maxProjectBytes || pixels>120000000)
+    throw Error('Project exceeds 256 MiB or 120 MP of source frames.');
+}
+$('saveProject').onclick=async()=>{
+  if(busy || !(frames.length || snapshots.length) || lensDialog.open) return;
+  projectBusy(true);
+  let result, failed=false;
+  try {
+    // A snapshot can also be a frame. Keep one lossless copy per source.
+    const images=new Map(snapshots.map(photo=>[photo.original,photo]));
+    for(const f of frames) if(!images.has(f.original)) images.set(f.original,f);
+    const sources=[...images.values()];
+    const ids=new Map(sources.map((p,i)=>[p.original,i]));
+    const header={type:projectType,version:1,selected:frames.indexOf(selected),
+      selection:frames.flatMap((f,i)=>selection.has(f)?[i]:[]),
+      settings:{...captureSettings(),balance:$('balance').checked,seam:+$('seam').value},
+      frames:frames.map(({original,x,y,manual,unmatched,matches=0})=>
+        ({source:ids.get(original),x,y,manual,unmatched,matches}))};
+    // Build the JSON in parts to avoid a second copy of all encoded images.
+    const parts=[new Blob([JSON.stringify(header).slice(0,-1),',"images":['])];
+    let bytes=parts[0].size+2, pixels=0;
+    for(const [i,{original,name,tone}] of sources.entries()) {
+      projectStatus('Saving image '+(i+1)+' of '+sources.length+'…');
+      await pause();
+      pixels+=original.width*original.height;
+      checkProjectSize(bytes,pixels);
+      const part=new Blob([i?',':'',JSON.stringify({name,tone,png:framePNG(original)})]);
+      bytes+=part.size;
+      checkProjectSize(bytes,pixels);
+      parts.push(part);
+    }
+    const blob=new Blob([...parts,']}'],{type:'application/json'});
+    const stamp=new Date().toISOString().slice(0,19).replace(/:/g,'-');
+    downloadBlob(blob,'stitch-'+stamp+'.json');
+    result='Project download started · '+(bytes/1048576).toFixed(1)+' MiB';
+  } catch(e) {
+    failed=true;
+    result='Could not save project. '+e.message;
+  } finally {
+    projectBusy(false);
+    projectStatus(result,failed);
+  }
+};
+
+function validateProject(project) {
+  if(project?.type!==projectType) throw Error('Choose a USB Camera stitching project.');
+  if(project.version!==1) throw Error('Unsupported project version.');
+  const {images,frames:items,selected:index,settings:s}=project;
+  const integer=Number.isSafeInteger;
+  const percent=value=>integer(value) && value>=0 && value<=200;
+  const validTone=t=>t && percent(t.brightness) && percent(t.contrast) &&
+    Number.isFinite(t.lensStrength) && Math.abs(t.lensStrength)<=.25;
+  if(!Array.isArray(images) || !images.length || !Array.isArray(items) ||
+     !integer(index) || (items.length ? index<0 || index>=items.length : index!==-1) ||
+     !validTone(s) || typeof s.balance!=='boolean' || ![-1,0,1].includes(s.seam))
+    throw Error('Invalid project settings.');
+  if(!Array.isArray(project.selection) ||
+     project.selection.some(i=>!integer(i) || i<0 || i>=items.length) ||
+     (project.selection.length && !project.selection.includes(index)))
+    throw Error('Invalid frame selection.');
+  const used=new Set();
+  for(const [i,f] of items.entries()) {
+    if(!integer(f?.source) || f.source<0 || f.source>=images.length || used.has(f.source) ||
+       !integer(f.x) || !integer(f.y) || typeof f.manual!=='boolean' || typeof f.unmatched!=='boolean' ||
+       !integer(f.matches) || f.matches<0) throw Error('Invalid frame '+(i+1)+'.');
+    used.add(f.source);
+  }
+  let pixels=0;
+  for(const [i,f] of images.entries()) {
+    if(typeof f?.name!=='string' || (f.tone===undefined ? !used.has(i) : !validTone(f.tone)) ||
+       typeof f.png!=='string' || !f.png.startsWith('data:image/png;base64,iVBORw0KGgoAAAANSUhEUg'))
+      throw Error('Invalid image '+(i+1)+'.');
+    // Inspect the PNG dimensions before decoding. Never fetch external URLs.
+    const header=atob(f.png.slice(22,54));
+    const view=new DataView(Uint8Array.from(header,c=>c.charCodeAt(0)).buffer);
+    const width=view.getUint32(16), height=view.getUint32(20);
+    checkSize(width,height);
+    pixels+=width*height;
+    checkProjectSize(0,pixels);
+  }
+}
+function decodePNG(png) {
+  const data=atob(png.slice(22));
+  if(!data.endsWith('\x00\x00\x00\x00IEND\xae\x42\x60\x82'))
+    throw Error('Incomplete PNG image in project.');
+  const bytes=new Uint8Array(data.length);
+  for(let i=0;i<data.length;i++) bytes[i]=data.charCodeAt(i);
+  return createImageBitmap(new Blob([bytes],{type:'image/png'}));
+}
+async function loadProject(file) {
+  if(busy || lensDialog.open || !file) return;
+  projectBusy(true);
+  const originals=[], nextFrames=[], nextSnapshots=[];
+  let project, failure, cancelled=false;
+  try {
+    projectStatus('Reading project…');
+    checkProjectSize(file.size,0);
+    project=JSON.parse(await file.text());
+    validateProject(project);
+    for(const [i,image] of project.images.entries()) {
+      projectStatus('Loading image '+(i+1)+' of '+project.images.length+'…');
+      const original=await decodePNG(image.png);
+      originals.push(original);
+      image.png=null;
+      if(image.tone) nextSnapshots.push(makeSnapshot(original,image.name,image.tone));
+    }
+    for(const {source,x,y,manual,unmatched,matches} of project.frames) {
+      const frame=prepareFrame(originals[source],project.images[source].name,project.settings.lensStrength);
+      nextFrames.push(Object.assign(frame,{x,y,manual,unmatched,matches}));
+    }
+    if(frames.length || snapshots.length)
+      cancelled=!confirm('Replace the current frames, snapshots and settings? Unsaved edits will be lost.');
+  } catch(e) {
+    failure=e instanceof SyntaxError ? 'Invalid JSON file.' : e.message || 'Invalid project.';
+  }
+  if(failure || cancelled) {
+    for(const original of originals) original.close();
+    projectBusy(false);
+    return projectStatus(failure || 'Load cancelled.',!cancelled);
+  }
+
+  clearProject();
+  for(const f of nextFrames) frames.push(f);
+  for(const photo of nextSnapshots) snapshots.push(photo);
+  selected=frames[project.selected];
+  for(const i of project.selection) selection.add(frames[i]);
+  const s=project.settings;
+  lensStrength=s.lensStrength;
+  $('lens').textContent='Lens · '+lensLabel(lensStrength*100);
+  brightness.value=s.brightness;
+  contrast.value=s.contrast;
+  $('balance').checked=s.balance;
+  $('seam').value=s.seam;
+  projectBusy(false);
+  showStitch(!!frames.length);
+  $('list').querySelector('.active')?.scrollIntoView({block:'nearest'});
+  projectStatus('Loaded '+file.name);
+}
+$('loadProject').onclick=()=>$('projectFile').click();
+$('projectFile').onchange=event=>{
+  const file=event.target.files[0];
+  event.target.value='';
+  loadProject(file);
+};
 
 function showStitch(on) {
   stitching=on;
@@ -888,11 +1208,11 @@ function showStitch(on) {
   $('stitchTab').setAttribute('aria-pressed',on);
   $('title').textContent=on?'Stitched preview':'Live preview';
   video.hidden=$('captureTools').hidden=$('open').hidden=$('cameraHelp').hidden=on;
-  $('offline').hidden=on || !$('snap').disabled;
+  $('offline').hidden=on || cameraReady;
   preview.hidden=$('stitchTools').hidden=$('settings').hidden=$('align').hidden=!on;
   stage.className=on?'pan':'';
   $('adjust').setAttribute('aria-pressed',false);
-  $('hint').textContent='Drag to pan. Scroll to zoom. Select a frame and use Adjust to move it.';
+  $('hint').textContent='Check frames, then use Adjust to move them together. Drag to pan or scroll to zoom.';
   listFrames();
   dimensions();
   updateLive();
@@ -942,17 +1262,17 @@ function draw() {
   ctx.imageSmoothingEnabled=zoom<2;
   if(!adjusting && composite) ctx.drawImage(composite,box.x,box.y);
   else {
-    for(const f of frames) if(f!==selected) ctx.drawImage(f.image,f.x,f.y);
+    for(const f of frames) if(!selection.has(f)) ctx.drawImage(f.image,f.x,f.y);
     ctx.globalAlpha=adjusting ? 0.62 : 1;
-    ctx.drawImage(selected.image,selected.x,selected.y);
+    for(const f of frames) if(selection.has(f)) ctx.drawImage(f.image,f.x,f.y);
     ctx.globalAlpha=1;
     ctx.strokeStyle='#70e1c0';
     ctx.lineWidth=2/zoom;
-    ctx.strokeRect(selected.x,selected.y,selected.width,selected.height);
+    for(const f of selection) ctx.strokeRect(f.x,f.y,f.width,f.height);
   }
 }
 function zoomBy(factor,x=stage.clientWidth/2,y=stage.clientHeight/2) {
-  if(!stitching) return;
+  if(!stitching || drag) return;
   fitted=false;
   const next=Math.max(0.005,Math.min(12,zoom*factor));
   panX=x+(panX-x)*next/zoom; panY=y+(panY-y)*next/zoom;
@@ -975,27 +1295,41 @@ $('adjust').onclick=()=>{
   $('adjust').setAttribute('aria-pressed',adjusting);
   stage.className=adjusting?'adjust':'pan';
   $('hint').textContent=adjusting ?
-    'Drag the outlined frame or use arrow keys. Shift moves 10 px. Press Adjust again to see the blend.' :
-    'Drag to pan. Scroll to zoom. Select a frame and use Adjust to move it.';
+    'Drag outlined frames together. Shift-click to toggle a frame. Arrow keys move 1 px, Shift moves 10 px.' :
+    'Check frames, then use Adjust to move them together. Drag to pan or scroll to zoom.';
   stage.focus({preventScroll:true});
   draw();
 };
 function move(x,y) {
   fitted=false;
-  selected.x=Math.round(x); selected.y=Math.round(y);
-  selected.manual=true; selected.unmatched=false;
+  // Apply the same integer translation to every member, even at fractional zoom.
+  const dx=Math.round(x)-selected.x, dy=Math.round(y)-selected.y;
+  if(!dx && !dy) return;
+  for(const f of selection) {
+    f.x+=dx; f.y+=dy;
+    f.manual=true; f.unmatched=false;
+  }
   composite=null;
   $('save').disabled=true;
   clearTimeout(timer);
   dimensions();
   draw();
-  message(selected.name+'   ·   X '+selected.x+' px   ·   Y '+selected.y+' px');
+  message((selection.size>1?selection.size+' frames':selected.name)+'   ·   X '+selected.x+' px   ·   Y '+selected.y+' px');
 }
 stage.onpointerdown=event=>{
   if(!stitching || busy || drag || event.button!==0) return;
+  let moving=false;
+  if(adjusting && !event.altKey) {
+    const rect=stage.getBoundingClientRect();
+    const x=(event.clientX-rect.left-panX)/zoom, y=(event.clientY-rect.top-panY)/zoom;
+    const hits=frames.filter(f=>x>=f.x && y>=f.y && x<f.x+f.width && y<f.y+f.height);
+    const top=hits[hits.length-1];
+    if(top && (event.shiftKey || event.metaKey || event.ctrlKey)) return choose(top,true);
+    if(top && !hits.some(f=>selection.has(f))) choose(top);
+    moving=!!top;
+  }
   stage.setPointerCapture(event.pointerId);
   stage.focus({preventScroll:true});
-  const moving=adjusting && !event.altKey;
   drag={id:event.pointerId,x:event.clientX,y:event.clientY,moving,
         left:moving?selected.x:panX,top:moving?selected.y:panY};
   stage.classList.add('dragging');
@@ -1013,6 +1347,13 @@ stage.onlostpointercapture=()=>{
 };
 stage.onkeydown=event=>{
   if(!stitching || !adjusting || busy || drag) return;
+  if((event.metaKey || event.ctrlKey) && event.key.toLowerCase()==='a') {
+    event.preventDefault();
+    for(const f of frames) selection.add(f);
+    listFrames(); draw();
+    return;
+  }
+  if(!selection.size) return;
   const delta={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[event.key];
   if(!delta) return;
   event.preventDefault();
