@@ -217,6 +217,12 @@
       </div>
       <button id="zeroAngle" class="small" title="Return the active frame to 0°, turning the selection with it">Reset angle</button>
     </div>
+    <div id="sizeTools" class="row" role="group" aria-label="Resize selected frames" hidden style="padding:8px 16px;flex-wrap:wrap;border-top:1px solid var(--line)">
+      <label>Width % <input id="frameWidth" type="number" min="10" max="200" step="0.1" style="width:76px"></label>
+      <label>Height % <input id="frameHeight" type="number" min="10" max="200" step="0.1" style="width:76px"></label>
+      <button id="applySize" class="small">Apply size</button>
+      <button id="resetSize" class="small">Reset size</button>
+    </div>
     <div id="stitchTools" class="tools" hidden>
       <div class="row">
         <button id="minus" class="small" aria-label="Zoom out">−</button><output id="zoom"></output>
@@ -926,7 +932,7 @@ $('applyLens').onclick=async()=>{
     for(const [i,f] of frames.entries()) {
       message('Correcting frame '+(i+1)+' of '+frames.length+'…');
       await pause();
-      replacements.push(prepareFrame(f.original,f.name,next));
+      replacements.push(prepareFrame(f.original,f.name,next,f.width,f.height));
     }
     for(const [i,f] of frames.entries()) {
       Object.assign(f,replacements[i]);
@@ -1196,10 +1202,15 @@ async function decodeImage(file) {
     return canvas;
   } finally {bitmap.close?.();}
 }
-function prepareFrame(original,name,k) {
-  const {width,height}=original;
+function prepareFrame(original,name,k,width=original.width,height=original.height) {
+  checkSize(original.width,original.height);
   checkSize(width,height);
-  const image=rectify(original,k);
+  let image=rectify(original,k);
+  if(width!==original.width || height!==original.height) {
+    const resized=surface(width,height);
+    resized.getContext('2d').drawImage(image,0,0,width,height);
+    image=resized;
+  }
   return {original,image,width,height,thumb:thumbnail(image),name,points:features(image)};
 }
 function thumbnail(image) {
@@ -1355,8 +1366,9 @@ $('saveProject').onclick=async()=>{
       selection:frames.flatMap((f,i)=>selection.has(f)?[i]:[]),
       settings:{...captureSettings(),balance:$('balance').checked,seam:+$('seam').value,alignment:$('alignMethod').value,wasm:$('useWasm').checked},
       // Version 1 readers require integer x/y and ignore optional transform fields.
-      frames:frames.map(({original,x,y,rotation,manual,unmatched,matches=0})=>({
+      frames:frames.map(({original,x,y,rotation,width,height,manual,unmatched,matches=0})=>({
         source:ids.get(original),x:Math.round(x),y:Math.round(y),manual,unmatched,matches,
+        width:width===original.width ? undefined : width,height:height===original.height ? undefined : height,
         rotation:rotation || undefined,offsetX:x-Math.round(x) || undefined,offsetY:y-Math.round(y) || undefined
       }))};
     // Build the JSON in parts to avoid a second copy of all encoded images.
@@ -1405,7 +1417,7 @@ function validateProject(project) {
   const used=new Set();
   for(const [i,f] of items.entries()) {
     if(!integer(f?.source) || f.source<0 || f.source>=images.length || used.has(f.source) ||
-       !optional(f.rotation,180) || !optional(f.offsetX,0.5) || !optional(f.offsetY,0.5) ||
+       (f.width!==undefined && (!integer(f.width) || f.width<1 || f.width>16384)) || (f.height!==undefined && (!integer(f.height) || f.height<1 || f.height>16384)) || !optional(f.rotation,180) || !optional(f.offsetX,0.5) || !optional(f.offsetY,0.5) ||
        !integer(f.x) || !integer(f.y) || typeof f.manual!=='boolean' || typeof f.unmatched!=='boolean' ||
        !integer(f.matches) || f.matches<0) throw Error('Invalid frame '+(i+1)+'.');
     used.add(f.source);
@@ -1449,8 +1461,8 @@ async function loadProject(file) {
       image.png=null;
       if(image.tone) nextSnapshots.push(makeSnapshot(original,image.name,image.tone));
     }
-    for(const {source,x,y,rotation=0,offsetX=0,offsetY=0,manual,unmatched,matches} of project.frames) {
-      const frame=prepareFrame(originals[source],project.images[source].name,project.settings.lensStrength);
+    for(const {source,x,y,rotation=0,offsetX=0,offsetY=0,width,height,manual,unmatched,matches} of project.frames) {
+      const frame=prepareFrame(originals[source],project.images[source].name,project.settings.lensStrength,width,height);
       nextFrames.push(Object.assign(frame,{x:x+offsetX,y:y+offsetY,rotation,manual,unmatched,matches}));
     }
     if(frames.length || snapshots.length)
@@ -1644,16 +1656,54 @@ new ResizeObserver(draw).observe(stage);
 
 const angle=$('angle'), turn=$('turn');
 function rotationControls() {
-  $('rotationTools').hidden=!adjusting;
+  $('rotationTools').hidden=$('sizeTools').hidden=!adjusting;
   const disabled=busy || !selection.size;
   for(const id of ['turn','angle','left90','right90','lessAngle','moreAngle','zeroAngle'])
     $(id).disabled=disabled;
+  for(const id of ['frameWidth','frameHeight','applySize','resetSize']) $(id).disabled=disabled;
+  if(selected && document.activeElement!==$('frameWidth') && document.activeElement!==$('frameHeight')) {
+    $('frameWidth').value=+(100*selected.width/selected.original.width).toFixed(2);
+    $('frameHeight').value=+(100*selected.height/selected.original.height).toFixed(2);
+  }
   const value=selected?.rotation || 0;
   turn.value=value;
   if(document.activeElement!==angle) angle.value=selection.size ? value : '';
   $('angleTitle').textContent=selection.size>1 ? 'Group · frame '+(frames.indexOf(selected)+1) : 'Rotation';
   $('angleTitle').title=selection.size ? 'Angle of '+selected.name+' in degrees' : 'Select a frame';
 }
+async function resizeSelection(reset=false) {
+  if(busy || !selection.size || !adjusting) return;
+  const w=reset ? 100 : Number($('frameWidth').value);
+  const h=reset ? 100 : Number($('frameHeight').value);
+  if(!Number.isFinite(w) || !Number.isFinite(h) || w<10 || w>200 || h<10 || h>200)
+    return message('Enter width and height between 10% and 200%.',true);
+  busy=true;
+  clearTimeout(timer);
+  listFrames();
+  const updates=[];
+  try {
+    for(const f of selection) {
+      message('Resizing '+f.name+'…');
+      await pause();
+      const width=Math.max(1,Math.round(f.original.width*w/100));
+      const height=Math.max(1,Math.round(f.original.height*h/100));
+      updates.push([f,prepareFrame(f.original,f.name,lensStrength,width,height)]);
+    }
+    for(const [f,replacement] of updates) {
+      const cx=f.x+f.width/2, cy=f.y+f.height/2;
+      Object.assign(f,replacement);
+      f.x=cx-f.width/2; f.y=cy-f.height/2;
+      f.manual=true; f.unmatched=false;
+    }
+    composite=null;
+    message('Size applied. Each selected frame remains centered.');
+  } catch(e) {message('Could not resize frames. '+e.message,true);}
+  busy=false;
+  listFrames();dimensions();draw();
+}
+$('applySize').onclick=()=>resizeSelection(false);
+$('resetSize').onclick=()=>resizeSelection(true);
+
 function normalizeAngle(value) {
   const rounded=Math.round(value*1e8)/1e8;
   return rounded>180 ? rounded-360 : rounded< -180 ? rounded+360 : rounded;
